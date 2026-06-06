@@ -1,0 +1,28 @@
+# Dataset gốc (bản quyền nghiên cứu, không upload)
+data_FraudDetection_JAR2020.csv
+
+# Outputs — file được sinh ra khi chạy pipeline (quá lớn, có thể tái tạo)
+outputs/*.pkl
+outputs/*.npy
+outputs/*.csv
+
+# Giữ lại charts PNG để xem kết quả trên GitHub
+!outputs/*.png
+
+# Claude Code internal
+.claude/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Virtual environment
+venv/
+env/
+.env
+
+# IDE
+.vscode/settings.json
+*.swp

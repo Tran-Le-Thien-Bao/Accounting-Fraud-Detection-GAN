@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phát hiện Gian lận Tài chính · RUSBoost AI</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+</head>
+<body>
+
+<!-- ═══════════════════════════════ HEADER ═══════════════════════════════ -->
+<header class="site-header">
+  <div class="header-inner">
+    <div class="brand">
+      <div class="brand-icon">
+        <img src="logo.webp" alt="FraudGuard Logo" style="width: 100%; height: 100%; object-fit: contain;"/>
+      </div>
+      <div>
+        <div class="brand-name">FraudGuard AI</div>
+        <div class="brand-sub">Hệ thống Phát hiện Gian lận Kiểm toán</div>
+      </div>
+    </div>
+    <div class="header-badge">
+      <span class="dot pulse"></span>
+      <span>RUSBoost · JAR 2020</span>
+    </div>
+  </div>
+</header>
+
+<!-- ═══════════════════════════════ HERO ════════════════════════════════ -->
+<section class="hero">
+  <div class="hero-inner">
+    <h1 class="hero-title">Phân tích Rủi ro Gian lận Tài chính</h1>
+    <p class="hero-sub">
+      Nhập dữ liệu báo cáo tài chính của doanh nghiệp để nhận đánh giá xác suất gian lận
+      kiểm toán dựa trên mô hình học máy <strong>RUSBoost</strong> được công bố trên
+      <em>Journal of Accounting Research (2020)</em>.
+    </p>
+    <div class="hero-stats">
+      <div class="stat"><span class="stat-val">28</span><span class="stat-lbl">Biến tài chính</span></div>
+      <div class="stat-sep"></div>
+      <div class="stat"><span class="stat-val">146K</span><span class="stat-lbl">Mẫu huấn luyện</span></div>
+      <div class="stat-sep"></div>
+      <div class="stat"><span class="stat-val">RUSBoost</span><span class="stat-lbl">Thuật toán AI</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════════════════════════ MAIN ════════════════════════════════ -->
+<main class="main-layout">
+
+  <!-- ──────────── FORM PANEL ──────────── -->
+  <section class="form-panel glass-card">
+    <div class="panel-header">
+      <h2>Nhập dữ liệu báo cáo tài chính</h2>
+      <p>Đơn vị: triệu USD (trừ khi có ghi chú khác)</p>
+    </div>
+
+    <!-- Company info -->
+    <div class="company-row">
+      <div class="field-group">
+        <label for="company_name">Tên doanh nghiệp</label>
+        <input type="text" id="company_name" placeholder="VD: Công ty ABC…" />
+      </div>
+      <div class="field-group">
+        <label for="currency">Đơn vị tiền tệ</label>
+        <select id="currency" onchange="onCurrencyChange()">
+          <option value="USD">🇺🇸 USD – Đô la Mỹ</option>
+          <option value="VND">🇻🇳 VND – Đồng Việt Nam</option>
+          <option value="EUR">🇪🇺 EUR – Euro</option>
+          <option value="GBP">🇬🇧 GBP – Bảng Anh</option>
+          <option value="JPY">🇯🇵 JPY – Yên Nhật</option>
+          <option value="CNY">🇨🇳 CNY – Nhân dân tệ</option>
+          <option value="KRW">🇰🇷 KRW – Won Hàn Quốc</option>
+          <option value="SGD">🇸🇬 SGD – Đô la Singapore</option>
+          <option value="AUD">🇦🇺 AUD – Đô la Úc</option>
+          <option value="CAD">🇨🇦 CAD – Đô la Canada</option>
+          <option value="THB">🇹🇭 THB – Baht Thái</option>
+          <option value="INR">🇮🇳 INR – Rupee Ấn Độ</option>
+        </select>
+        <div class="field-hint" id="rate-hint">Tỷ giá tham khảo (quy đổi sang USD)</div>
+      </div>
+      <div class="field-group narrow">
+        <label for="fiscal_year">Năm tài chính</label>
+        <input type="number" id="fiscal_year" value="2023" min="1990" max="2030" />
+      </div>
+    </div>
+
+    <!-- Tabs -->
+    <div class="tab-bar" role="tablist">
+      <button class="tab-btn active" data-tab="0" role="tab">
+        <span class="tab-icon">📊</span> Tài sản
+      </button>
+      <button class="tab-btn" data-tab="1" role="tab">
+        <span class="tab-icon">💳</span> Nợ phải trả
+      </button>
+      <button class="tab-btn" data-tab="2" role="tab">
+        <span class="tab-icon">💰</span> Thu nhập
+      </button>
+      <button class="tab-btn" data-tab="3" role="tab">
+        <span class="tab-icon">📈</span> Vốn & Thị trường
+      </button>
+    </div>
+
+    <!-- Tab 0 – Assets -->
+    <div class="tab-pane active" id="tab-0">
+      <div class="fields-grid">
+        <div class="field-group">
+          <label for="act">Tài sản lưu động (act)</label>
+          <div class="input-wrap"><input type="number" id="act" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Current Assets, Total</div>
+        </div>
+        <div class="field-group">
+          <label for="at">Tổng tài sản (at)</label>
+          <div class="input-wrap"><input type="number" id="at" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Assets, Total</div>
+        </div>
+        <div class="field-group">
+          <label for="che">Tiền & đầu tư ngắn hạn (che)</label>
+          <div class="input-wrap"><input type="number" id="che" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Cash and Short-Term Investments</div>
+        </div>
+        <div class="field-group">
+          <label for="invt">Hàng tồn kho (invt)</label>
+          <div class="input-wrap"><input type="number" id="invt" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Inventories, Total</div>
+        </div>
+        <div class="field-group">
+          <label for="ivst">Đầu tư ngắn hạn (ivst)</label>
+          <div class="input-wrap"><input type="number" id="ivst" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Short-Term Investments, Total</div>
+        </div>
+        <div class="field-group">
+          <label for="rect">Phải thu khách hàng (rect)</label>
+          <div class="input-wrap"><input type="number" id="rect" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Receivables, Total</div>
+        </div>
+        <div class="field-group">
+          <label for="ppegt">Tài sản cố định gộp (ppegt)</label>
+          <div class="input-wrap"><input type="number" id="ppegt" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Property, Plant &amp; Equipment, Total (Gross)</div>
+        </div>
+        <div class="field-group">
+          <label for="ivao">Đầu tư dài hạn khác (ivao)</label>
+          <div class="input-wrap"><input type="number" id="ivao" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Investment and Advances, Other</div>
+        </div>
+        <div class="field-group">
+          <label for="ceq">Vốn chủ sở hữu phổ thông (ceq)</label>
+          <div class="input-wrap"><input type="number" id="ceq" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Common / Ordinary Equity, Total</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab 1 – Liabilities -->
+    <div class="tab-pane" id="tab-1">
+      <div class="fields-grid">
+        <div class="field-group">
+          <label for="ap">Phải trả người bán (ap)</label>
+          <div class="input-wrap"><input type="number" id="ap" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Accounts Payable, Trade</div>
+        </div>
+        <div class="field-group">
+          <label for="lct">Tổng nợ ngắn hạn (lct)</label>
+          <div class="input-wrap"><input type="number" id="lct" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Current Liabilities, Total</div>
+        </div>
+        <div class="field-group">
+          <label for="lt">Tổng nợ phải trả (lt)</label>
+          <div class="input-wrap"><input type="number" id="lt" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Liabilities, Total</div>
+        </div>
+        <div class="field-group">
+          <label for="dlc">Vay ngắn hạn (dlc)</label>
+          <div class="input-wrap"><input type="number" id="dlc" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Debt in Current Liabilities</div>
+        </div>
+        <div class="field-group">
+          <label for="dltt">Nợ vay dài hạn (dltt)</label>
+          <div class="input-wrap"><input type="number" id="dltt" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Long-Term Debt, Total</div>
+        </div>
+        <div class="field-group">
+          <label for="pstk">Cổ phiếu ưu đãi (pstk)</label>
+          <div class="input-wrap"><input type="number" id="pstk" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Preferred / Preference Stock, Total</div>
+        </div>
+        <div class="field-group">
+          <label for="txp">Thuế TNDN phải trả (txp)</label>
+          <div class="input-wrap"><input type="number" id="txp" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Income Taxes Payable</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab 2 – Income -->
+    <div class="tab-pane" id="tab-2">
+      <div class="fields-grid">
+        <div class="field-group">
+          <label for="sale">Doanh thu thuần (sale)</label>
+          <div class="input-wrap"><input type="number" id="sale" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Sales / Turnover, Net</div>
+        </div>
+        <div class="field-group">
+          <label for="cogs">Giá vốn hàng bán (cogs)</label>
+          <div class="input-wrap"><input type="number" id="cogs" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Cost of Goods Sold</div>
+        </div>
+        <div class="field-group">
+          <label for="ib">LN trước khoản bất thường (ib)</label>
+          <div class="input-wrap"><input type="number" id="ib" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Income Before Extraordinary Items</div>
+        </div>
+        <div class="field-group">
+          <label for="ni">Lợi nhuận ròng (ni)</label>
+          <div class="input-wrap"><input type="number" id="ni" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Net Income (Loss)</div>
+        </div>
+        <div class="field-group">
+          <label for="dp">Khấu hao & phân bổ (dp)</label>
+          <div class="input-wrap"><input type="number" id="dp" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Depreciation and Amortization</div>
+        </div>
+        <div class="field-group">
+          <label for="txt">Tổng thuế thu nhập (txt)</label>
+          <div class="input-wrap"><input type="number" id="txt" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Income Taxes, Total</div>
+        </div>
+        <div class="field-group">
+          <label for="xint">Chi phí lãi vay (xint)</label>
+          <div class="input-wrap"><input type="number" id="xint" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Interest and Related Expense, Total</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab 3 – Capital & Market -->
+    <div class="tab-pane" id="tab-3">
+      <div class="fields-grid">
+        <div class="field-group">
+          <label for="csho">Cổ phiếu lưu hành (csho)</label>
+          <div class="input-wrap"><input type="number" id="csho" value="0" step="any" /><span class="unit">nghìn CP</span></div>
+          <div class="field-hint">Common Shares Outstanding (thousands)</div>
+        </div>
+        <div class="field-group">
+          <label for="dltis">Phát hành nợ dài hạn (dltis)</label>
+          <div class="input-wrap"><input type="number" id="dltis" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Long-Term Debt Issuance</div>
+        </div>
+        <div class="field-group">
+          <label for="sstk">Phát hành cổ phiếu (sstk)</label>
+          <div class="input-wrap"><input type="number" id="sstk" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Sale of Common and Preferred Stock</div>
+        </div>
+        <div class="field-group">
+          <label for="re">Lợi nhuận giữ lại (re)</label>
+          <div class="input-wrap"><input type="number" id="re" value="0" step="any" /><span class="unit" data-unit-type="money">tr. USD</span></div>
+          <div class="field-hint">Retained Earnings</div>
+        </div>
+        <div class="field-group">
+          <label for="prcc_f">Giá cổ phiếu cuối năm (prcc_f)</label>
+          <div class="input-wrap"><input type="number" id="prcc_f" value="0" step="any" /><span class="unit" data-unit-type="price">USD/CP</span></div>
+          <div class="field-hint">Price Close, Annual, Fiscal</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Navigation -->
+    <div class="tab-nav">
+      <button class="btn-secondary" id="btn-prev" onclick="changeTab(-1)" disabled>← Trước</button>
+      <div class="tab-dots" id="tab-dots"></div>
+      <button class="btn-primary" id="btn-next" onclick="changeTab(1)">Tiếp theo →</button>
+    </div>
+
+    <!-- Submit -->
+    <div class="submit-row" id="submit-row" style="display:none">
+      <button class="btn-submit" id="btn-submit" onclick="submitAnalysis()">
+        <span class="submit-icon">🔍</span>
+        <span id="submit-label">Phân tích ngay</span>
+      </button>
+      <p class="submit-note">
+        Dữ liệu được xử lý cục bộ. Không có thông tin nào được lưu trữ vĩnh viễn.
+      </p>
+    </div>
+  </section>
+
+  <!-- ──────────── RESULT PANEL ──────────── -->
+  <section class="result-panel" id="result-panel">
+
+    <!-- Placeholder -->
+    <div class="result-placeholder glass-card" id="result-placeholder">
+      <div class="placeholder-icon">📋</div>
+      <h3>Kết quả phân tích sẽ hiển thị tại đây</h3>
+      <p>Điền đầy đủ thông tin tài chính và nhấn <strong>Phân tích ngay</strong> để bắt đầu.</p>
+      <div class="placeholder-steps">
+        <div class="step"><span class="step-num">1</span><span>Nhập dữ liệu tài chính</span></div>
+        <div class="step"><span class="step-num">2</span><span>AI phân tích 28 chỉ số</span></div>
+        <div class="step"><span class="step-num">3</span><span>Nhận báo cáo rủi ro</span></div>
+      </div>
+    </div>
+
+    <!-- Loading -->
+    <div class="result-loading glass-card" id="result-loading" style="display:none">
+      <div class="spinner"></div>
+      <h3>Đang phân tích…</h3>
+      <p>Mô hình RUSBoost đang xử lý 28 chỉ số tài chính</p>
+    </div>
+
+    <!-- Result -->
+    <div class="result-content" id="result-content" style="display:none">
+
+      <!-- Company header -->
+      <div class="result-company glass-card">
+        <div class="company-info">
+          <div class="company-name" id="res-company">—</div>
+          <div class="company-year">Năm tài chính: <span id="res-year">—</span></div>
+        </div>
+        <div class="result-badge" id="res-badge">—</div>
+      </div>
+
+      <!-- Gauge + verdict -->
+      <div class="gauge-card glass-card">
+        <div class="gauge-wrap">
+          <canvas id="gauge-chart" width="300" height="160"></canvas>
+          <div class="gauge-center">
+            <div class="gauge-pct" id="res-pct">0%</div>
+            <div class="gauge-label">Xác suất gian lận</div>
+          </div>
+        </div>
+        <div class="verdict" id="res-verdict">
+          <div class="verdict-icon" id="res-verdict-icon">—</div>
+          <div class="verdict-text" id="res-verdict-text">—</div>
+        </div>
+        <div class="risk-bar-row">
+          <span class="risk-low">Thấp</span>
+          <div class="risk-bar">
+            <div class="risk-bar-fill" id="res-risk-fill"></div>
+            <div class="risk-marker" id="res-risk-marker"></div>
+          </div>
+          <span class="risk-high">Cao</span>
+        </div>
+      </div>
+
+      <!-- Recommendation -->
+      <div class="recommendation glass-card" id="res-recommendation">
+        <h3>Khuyến nghị kiểm toán</h3>
+        <div class="rec-content" id="rec-content"></div>
+      </div>
+
+      <!-- Feature importance -->
+      <div class="feature-card glass-card">
+        <h3>Các yếu tố ảnh hưởng hàng đầu</h3>
+        <p class="feature-sub">Mức độ đóng góp của từng chỉ số vào quyết định của mô hình</p>
+        <div class="chart-wrap">
+          <canvas id="feat-chart"></canvas>
+        </div>
+      </div>
+
+      <!-- Disclaimer -->
+      <div class="disclaimer glass-card">
+        <span class="disc-icon">⚠️</span>
+        <p>
+          Kết quả này được tạo ra bởi mô hình AI và chỉ mang tính chất tham khảo.
+          Cần kết hợp với đánh giá chuyên môn của kiểm toán viên có chứng chỉ hành nghề.
+          Mô hình được huấn luyện trên dữ liệu COMPUSTAT của các công ty Hoa Kỳ niêm yết.
+        </p>
+      </div>
+
+    </div>
+  </section>
+
+</main>
+
+<!-- ═══════════════════════════════ FOOTER ═══════════════════════════════ -->
+<footer class="site-footer">
+  <p>
+    Dựa trên nghiên cứu: <em>Bao, Ke, Li, Yu &amp; Zhang (2020)</em> —
+    "Detecting Accounting Fraud in Publicly Traded U.S. Firms Using a Machine Learning Approach"
+    — <em>Journal of Accounting Research</em>, 58(1): 199–235.
+  </p>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
