@@ -1,0 +1,10 @@
+Dataset,Model,AUC-ROC,Avg Precision,NDCG@1%,Sens@1%
+Baseline (gốc),RUSBoost,0.7417,0.0198,0.0468,0.0498
+Baseline (gốc),XGBoost,0.7071,0.024,0.0686,0.0536
+Baseline (gốc),LightGBM,0.7156,0.0189,0.0409,0.046
+GAN-augmented,RUSBoost,0.7195,0.0242,0.0651,0.0536
+GAN-augmented,XGBoost,0.7433,0.0333,0.0941,0.0613
+GAN-augmented,LightGBM,0.7433,0.024,0.0622,0.0575
+Multimodal early-fusion,XGBoost,0.7134,0.0244,0.0624,0.0498
+Multimodal + GAN (Late Fusion),XGBoost,0.7429,0.0332,0.094,0.0613
+Multimodal attention-fusion,GatedFusionNet,0.705,0.0161,0.0188,0.023
