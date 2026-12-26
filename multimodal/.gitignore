@@ -1,5 +1,7 @@
 text_cache/
+raw_cache/
 outputs/*.npy
-outputs/fetch_index.csv
+outputs/*.npz
+outputs/fetch_index*.csv
 outputs/text_embed_index.csv
 __pycache__/

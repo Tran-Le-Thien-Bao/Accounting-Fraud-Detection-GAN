@@ -1,6 +1,9 @@
 # Dataset gốc (bản quyền nghiên cứu, không upload)
 data_FraudDetection_JAR2020.csv
 
+# Bảng gvkey -> CIK (phần lớn lấy từ WRDS, không upload)
+identifiers.csv
+
 # Outputs — file được sinh ra khi chạy pipeline (quá lớn, có thể tái tạo)
 outputs/*.pkl
 outputs/*.npy
