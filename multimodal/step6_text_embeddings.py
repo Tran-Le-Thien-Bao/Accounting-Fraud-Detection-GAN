@@ -2,13 +2,15 @@
 # STEP 6 (MULTIMODAL) — SINH EMBEDDING VĂN BẢN MD&A BẰNG FINBERT
 # Đề tài: Financial Transaction Fraud Detection | IE105 — nhánh Multimodal
 #
-# Input : multimodal/outputs/fetch_index.csv + multimodal/text_cache/*.txt
+# Input : multimodal/outputs/fetch_index_v2.csv + multimodal/text_cache_v2/*.txt
 #         (do step5_fetch_10k_text.py tạo ra)
-# Output: multimodal/outputs/text_embeddings.npy   — ma trận (N, 768)
-#         multimodal/outputs/text_embed_index.csv  — gvkey, fyear, misstate,
-#                                                     text_available (0/1)
+# Output: multimodal/outputs/v2/text_embeddings.npy   — ma trận (N, 768)
+#         multimodal/outputs/v2/text_embed_index.csv  — gvkey, fyear, misstate,
+#                                                        text_available (0/1)
 # =============================================================================
+from __future__ import annotations   # để 'np.ndarray | None' chạy được trên Python 3.9
 
+import sys
 import warnings
 from pathlib import Path
 
@@ -17,12 +19,15 @@ import pandas as pd
 import torch
 
 warnings.filterwarnings("ignore")
+if hasattr(sys.stdout, "reconfigure"):       # terminal Windows cp1252 không in được tiếng Việt
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 # ---------------------------------------------------------------------------
 # 0. CONFIG
 # ---------------------------------------------------------------------------
-OUT_DIR   = Path(__file__).parent / "outputs"
-CACHE_DIR = Path(__file__).parent / "text_cache"
+INDEX_PATH = Path(__file__).parent / "outputs" / "fetch_index_v2.csv"
+OUT_DIR    = Path(__file__).parent / "outputs" / "v2"
+CACHE_DIR  = Path(__file__).parent / "text_cache_v2"
 
 MODEL_NAME     = "yiyanghkust/finbert-tone"   # đổi sang "ProsusAI/finbert" nếu muốn
 MAX_TOKENS     = 512                          # giới hạn cứng của BERT
@@ -152,12 +157,11 @@ def main():
     print("STEP 6 (MULTIMODAL): FINBERT TEXT EMBEDDINGS")
     print("=" * 65)
 
-    index_path = OUT_DIR / "fetch_index.csv"
-    if not index_path.exists():
-        print(f"[ERROR] Không thấy {index_path}. Chạy step5_fetch_10k_text.py trước!")
+    if not INDEX_PATH.exists():
+        print(f"[ERROR] Không thấy {INDEX_PATH}. Chạy step5_fetch_10k_text.py trước!")
         return
 
-    fetch_index = pd.read_csv(index_path)
+    fetch_index = pd.read_csv(INDEX_PATH)
     fetch_index = (
         fetch_index.drop_duplicates(subset=["gvkey", "fyear"], keep="first")
         .reset_index(drop=True)
@@ -222,7 +226,8 @@ def main():
         if (i + 1) % 50 == 0 or (i + 1) == n_rows:
             print(
                 f"    [{i + 1}/{n_rows}] "
-                f"text_available={text_available[:i + 1].sum()}"
+                f"text_available={text_available[:i + 1].sum()}",
+                flush=True,
             )
 
     _save_outputs(embeddings, fetch_index, text_available, progress_mask=None)
@@ -234,10 +239,10 @@ def main():
     print("  (Phần còn lại là zero-vector + cờ text_available=0 — Step 7 sẽ")
     print("   mask nhánh text và zero-reset PCA cho các dòng thiếu văn bản)")
     print("=" * 65)
-    print("  Saved: multimodal/outputs/text_embeddings.npy")
-    print("  Saved: multimodal/outputs/text_embed_index.csv")
+    print("  Saved: multimodal/outputs/v2/text_embeddings.npy")
+    print("  Saved: multimodal/outputs/v2/text_embed_index.csv")
     print()
-    print("Tiếp theo: chạy  python step7_multimodal_fusion.py")
+    print("Tiếp theo: chạy  python step7b_matched_fusion.py")
     print("=" * 65)
 
 

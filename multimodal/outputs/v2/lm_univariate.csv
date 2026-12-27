@@ -1,0 +1,13 @@
+﻿feature,mô tả,median_fraud,median_nonfraud,mean_fraud,mean_nonfraud,hướng,p_value,p_adj,spearman_at,p_holm,p_adj_holm,median_at_fraud,median_at_nonfraud
+log_words,log(số từ MD&A),8.6364,8.3436,8.6042,8.3037,fraud cao hơn,4.9e-15,0.857,0.53,5.88e-14,1.0,552.4,96.7
+pct_complex,% từ phức (≥3 âm tiết),24.3271,23.6771,24.1237,23.6362,fraud cao hơn,1.69e-06,0.0137,0.1,1.86e-05,0.137,552.4,96.7
+lm_uncertainty,% từ không chắc chắn,1.3956,1.3141,1.4986,1.4009,fraud cao hơn,0.000454,0.00743,0.0,0.00454,0.0817,552.4,96.7
+lm_modal_strong,"% modal mạnh (will, must…)",0.2969,0.3187,0.3199,0.3577,fraud thấp hơn,0.0101,0.0384,-0.24,0.0909,0.345,552.4,96.7
+fog_index,Gunning Fog,18.6889,18.5735,18.7453,18.5376,fraud cao hơn,0.0126,0.562,0.11,0.101,1.0,552.4,96.7
+lm_litigious,% từ pháp lý/kiện tụng,0.5176,0.4778,0.5758,0.5573,fraud cao hơn,0.0342,0.601,0.16,0.239,1.0,552.4,96.7
+lm_constraining,% từ ràng buộc,0.5711,0.5376,0.5691,0.5565,fraud cao hơn,0.21,0.884,0.11,1.0,1.0,552.4,96.7
+lm_negative,% từ tiêu cực,1.3769,1.3338,1.4524,1.4135,fraud cao hơn,0.285,0.921,0.08,1.0,1.0,552.4,96.7
+lm_positive,% từ tích cực,0.7151,0.7128,0.7531,0.7614,fraud cao hơn,0.669,0.273,0.11,1.0,1.0,552.4,96.7
+lm_net_tone,Net tone (pos−neg)/(pos+neg),-0.3176,-0.3155,-0.2771,-0.2733,fraud thấp hơn,0.692,0.862,0.03,1.0,1.0,552.4,96.7
+avg_sentence_len,Độ dài câu TB (từ),22.6591,22.6761,22.7395,22.7079,fraud thấp hơn,0.743,0.292,0.09,1.0,1.0,552.4,96.7
+lm_modal_weak,"% modal yếu (may, could…)",0.3175,0.333,0.4564,0.4264,fraud thấp hơn,0.995,0.00472,-0.09,1.0,0.0566,552.4,96.7

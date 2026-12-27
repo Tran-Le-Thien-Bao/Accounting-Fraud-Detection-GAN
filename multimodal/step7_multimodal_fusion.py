@@ -12,14 +12,15 @@
 # Input:
 #   - outputs/X_test.npy, outputs/y_test.npy, outputs/scaler.pkl  (từ step1)
 #   - outputs/train_raw.csv, outputs/train_augmented.csv          (step1, step2)
-#   - multimodal/outputs/text_embeddings.npy + text_embed_index.csv (step6)
+#   - multimodal/outputs/v2/text_embeddings.npy + text_embed_index.csv (step6)
 #   - data_FraudDetection_JAR2020.csv (để lấy gvkey/fyear join với text)
 #
 # Output:
-#   multimodal/outputs/comparison_results_multimodal.csv
-#   multimodal/outputs/comparison_text_subset.csv (nếu test có đủ mẫu text)
-#   multimodal/outputs/chart9_multimodal_comparison.png
+#   multimodal/outputs/v2/comparison_results_multimodal.csv
+#   multimodal/outputs/v2/comparison_text_subset.csv (nếu test có đủ mẫu text)
+#   multimodal/outputs/v2/chart9_multimodal_comparison.png
 # =============================================================================
+from __future__ import annotations   # để 'X | None' chạy được trên Python 3.9
 
 import copy
 import pickle
@@ -43,7 +44,7 @@ warnings.filterwarnings("ignore")
 # ---------------------------------------------------------------------------
 PROJECT_ROOT = Path(__file__).parent.parent
 TAB_OUT_DIR  = PROJECT_ROOT / "outputs"          # output của step1-4 (repo gốc)
-MM_OUT_DIR   = Path(__file__).parent / "outputs"  # output của nhánh multimodal
+MM_OUT_DIR   = Path(__file__).parent / "outputs" / "v2"  # output của nhánh multimodal
 MM_OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 DATA_PATH = PROJECT_ROOT / "data_FraudDetection_JAR2020.csv"

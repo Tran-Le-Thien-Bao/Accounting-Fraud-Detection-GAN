@@ -22,7 +22,7 @@ echo   [2] Step 1 - EDA + Baseline model
 echo   [3] Step 2 - CTGAN sinh du lieu
 echo   [4] Step 3 - So sanh mo hinh
 echo   [5] Step 4 - SHAP explainability
-echo   [6] Chay tat ca tu dau (Step 1 -> 4)
+echo   [6] Chay tat ca tu dau (Step 1 -^> 4)
 echo   [7] Khoi dong Web App
 echo   [0] Thoat
 echo.
@@ -142,7 +142,7 @@ echo   [2] Step 1 - EDA + Baseline model
 echo   [3] Step 2 - CTGAN sinh du lieu
 echo   [4] Step 3 - So sanh mo hinh
 echo   [5] Step 4 - SHAP explainability
-echo   [6] Chay tat ca tu dau (Step 1 -> 4)
+echo   [6] Chay tat ca tu dau (Step 1 -^> 4)
 echo   [7] Khoi dong Web App
 echo   [0] Thoat
 echo.

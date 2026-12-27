@@ -9,22 +9,47 @@
 #       Step 6: encode text -> embedding (FinBERT)
 #       Step 7: fusion embedding + tabular features -> so sánh với baseline
 #
-# INPUT CẦN CÓ (đặt cùng cấp với step1-4 của bạn, KHÔNG có sẵn trong repo vì
-# bị .gitignore — phải tự tải):
-#   - data_FraudDetection_JAR2020.csv
-#       -> https://github.com/JarFraud/FraudDetection
-#   - identifiers.csv
-#       -> cùng repo trên, chứa CIK/CUSIP khớp với gvkey
+# INPUT:
+#   - multimodal/outputs/matched_sample.csv       mẫu ghép cặp (build_matched_sample.py)
+#       Không có file này -> chạy trên toàn bộ data_FraudDetection_JAR2020.csv
+#   - multimodal/outputs/gvkey_cik_crosswalk.csv  bảng gvkey -> CIK theo thời kỳ (gói R farr)
+#       Không có file này -> dùng identifiers.csv có thêm cột CIK
 #
 # OUTPUT:
-#   multimodal/text_cache/{gvkey}_{fyear}.txt   — text MD&A thô đã tải
-#   multimodal/outputs/fetch_index.csv          — log + extract_mode, hỗ trợ resume
+#   multimodal/raw_cache/{accession}.txt.gz       10-K gốc (kèm EX-13), để trích lại
+#                                                 MD&A mà không phải tải lại từ SEC
+#   multimodal/text_cache_v2/{gvkey}_{fyear}.txt  đoạn MD&A
+#   multimodal/outputs/fetch_index_v2.csv         log từng dòng, hỗ trợ resume
+#   (text_cache/ và fetch_index.csv là dữ liệu cũ bị lỗi, file này không đụng tới)
+#
+# status trong fetch_index_v2.csv:
+#   ok                trích được MD&A
+#   no_mda            có 10-K nhưng không tìm thấy MD&A (KHÔNG thay bằng phần khác)
+#   repeated_mda      công ty nộp nhầm lại nguyên văn MD&A của năm trước
+#   no_10k_for_fyear  EDGAR không có 10-K gốc cho năm tài chính này
+#   skip_no_cik       không có CIK
+#   cik_mismatch      có 10-K nhưng số liệu cho thấy đó là công ty khác
+#   download_failed / error:*   lỗi tạm thời, lần chạy sau tự thử lại
+#
+# Chạy (PowerShell):
+#   $env:SEC_USER_AGENT = "Ho Ten email@that.com"     # SEC bắt buộc tên + email thật
+#   python multimodal\step5_fetch_10k_text.py --limit 50    # chạy thử
+#   python multimodal\step5_fetch_10k_text.py               # toàn bộ mẫu
 # =============================================================================
+from __future__ import annotations   # để 'str | None' chạy được trên Python 3.9
 
+import argparse
+import gzip
+import hashlib
+import html
 import os
 import re
+import sys
+import threading
 import time
 import warnings
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -33,495 +58,572 @@ import requests
 
 warnings.filterwarnings("ignore")
 
+# Terminal Windows mặc định cp1252, in tiếng Việt ra file log sẽ lỗi
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 # ---------------------------------------------------------------------------
-# 0. CONFIG — SỬA CÁC GIÁ TRỊ NÀY TRƯỚC KHI CHẠY
+# 0. CONFIG
 # ---------------------------------------------------------------------------
 SEC_USER_AGENT = os.getenv("SEC_USER_AGENT", "Ten Ho <email@example.com>")
 
-PROJECT_ROOT = Path(__file__).parent.parent          # thư mục gốc repo (ngang step1-4)
+PROJECT_ROOT = Path(__file__).resolve().parent.parent   # thư mục gốc repo (ngang step1-4)
 DATA_PATH    = PROJECT_ROOT / "data_FraudDetection_JAR2020.csv"
 IDENT_PATH   = PROJECT_ROOT / "identifiers.csv"
 
-OUT_DIR   = Path(__file__).parent / "outputs"
-CACHE_DIR = Path(__file__).parent / "text_cache"
-OUT_DIR.mkdir(parents=True, exist_ok=True)
-CACHE_DIR.mkdir(parents=True, exist_ok=True)
+MM_DIR         = Path(__file__).resolve().parent
+OUT_DIR        = MM_DIR / "outputs"
+RAW_DIR        = MM_DIR / "raw_cache"
+CACHE_DIR      = MM_DIR / "text_cache_v2"
+SAMPLE_PATH    = OUT_DIR / "matched_sample.csv"
+CROSSWALK_PATH = OUT_DIR / "gvkey_cik_crosswalk.csv"
+INDEX_PATH     = OUT_DIR / "fetch_index_v2.csv"
+
+USE_SAMPLE_FILE = True       # False = bỏ qua matched_sample.csv, chạy toàn bộ dataset
 
 # Khớp đúng khoảng năm train/test mà step1_data_processing.py đã dùng
 TRAIN_START, TRAIN_END = 1991, 2001
 TEST_START, TEST_END   = 2003, 2008
 
-REQUEST_DELAY_SEC = 0.35     # ~3 request/giây, an toàn dưới mức SEC cho phép (10/s)
-CHECKPOINT_EVERY  = 50       # lưu fetch_index.csv định kỳ sau mỗi 50 dòng mới
-LIMIT_ROWS        = 600      # lấy mẫu đại diện không thiên lệch theo công ty; đặt None để chạy toàn bộ
+MAX_REQ_PER_SEC  = 5         # tính chung mọi luồng; SEC cho phép tối đa 10
+WORKERS          = 4
+MAX_RETRIES      = 3
+CHECKPOINT_EVERY = 50        # lưu index sau mỗi 50 công ty
+MIN_MDA_CHARS    = 1000      # ngắn hơn là mục lục hoặc câu "xem báo cáo thường niên"
+SHORT_MDA_CHARS  = 5000      # ngắn hơn thì thử thêm các vị trí khác trong hồ sơ
 
-HEADERS = {"User-Agent": SEC_USER_AGENT, "Accept-Encoding": "gzip, deflate"}
+# 10-K gốc và biến thể cũ. Không khớp bản sửa đổi '/A' (tránh look-ahead leakage)
+ANNUAL_FORM_RE = re.compile(r"10-?K(?:SB|T)?(?:40|405)?", re.IGNORECASE)
+MISSES = {"skip_no_cik", "no_10k_for_fyear", "cik_mismatch"}   # kết quả chắc chắn, không thử lại
 
-# Chỉ chấp nhận bản 10-K gốc (loại 10-K/A sửa đổi để tránh look-ahead leakage)
-ALLOWED_10K_FORMS = {"10-K", "10-K405", "10-KSB", "10KSB", "10-KT"}
-DETERMINISTIC_MISSES = {"skip_no_cik", "no_10k_for_fyear", "cik_not_found_on_edgar"}
+# Số liệu dùng để nhận ra 10-K của đúng công ty khi bảng gvkey -> CIK không chắc chắn
+FIGURE_COLS = ["at", "act", "lct", "lt", "ceq", "sale", "ni", "ib", "che", "rect", "invt", "re", "ap", "dltt", "dp", "txt"]
+MIN_FIGURE_MATCH = 0.3
+MAX_LINK_GAP_DAYS = 365
 
-_MDA_PRIMARY_RE = re.compile(
-    r"item\s*7\.?\s*[-—–:]?\s*management.{0,80}?discussion(.*?)(?=item\s*7a\.?|item\s*8\.?)",
-    re.IGNORECASE | re.DOTALL,
-)
-_MDA_10KSB_RE = re.compile(
-    r"item\s*6\.?\s*[-—–:]?\s*management.{0,80}?discussion(.*?)(?=item\s*7\.?|item\s*8\.?)",
-    re.IGNORECASE | re.DOTALL,
-)
+INDEX_COLS = ["gvkey", "fyear", "misstate", "cik", "status", "extract_mode", "n_chars",
+              "text_file", "accession", "form", "report_date", "filing_date"]
 
 
 # ---------------------------------------------------------------------------
-# 1. LOAD DATASET GỐC + BẢNG IDENTIFIERS (gvkey -> CIK)
+# 1. DANH SÁCH DÒNG CẦN TẢI + BẢNG gvkey -> CIK
 # ---------------------------------------------------------------------------
-def load_target_rows() -> pd.DataFrame:
-    """Đọc dataset gốc, lọc đúng năm train+test, khử trùng lặp theo (gvkey, fyear)."""
-    if not DATA_PATH.exists():
+def load_target_rows(limit: int | None = None) -> pd.DataFrame:
+    """Các (gvkey, fyear, misstate) cần tải: mẫu ghép cặp nếu có, không thì cả dataset."""
+    if USE_SAMPLE_FILE and SAMPLE_PATH.exists():
+        df = pd.read_csv(SAMPLE_PATH)
+    elif DATA_PATH.exists():
+        df = pd.read_csv(DATA_PATH, usecols=["gvkey", "fyear", "misstate"])
+        df = df[df["fyear"].between(TRAIN_START, TRAIN_END) | df["fyear"].between(TEST_START, TEST_END)]
+    else:
         raise FileNotFoundError(
-            f"Không thấy {DATA_PATH.name}. Tải từ "
+            f"Không thấy {SAMPLE_PATH.name} lẫn {DATA_PATH.name}. Tải dataset từ "
             "https://github.com/JarFraud/FraudDetection và đặt cùng cấp step1-4."
         )
-    df = pd.read_csv(DATA_PATH)
-    mask = (
-        ((df["fyear"] >= TRAIN_START) & (df["fyear"] <= TRAIN_END))
-        | ((df["fyear"] >= TEST_START) & (df["fyear"] <= TEST_END))
-    )
-    df = df[mask].copy()
-    df["fyear"] = df["fyear"].astype(int)
-    df["gvkey"] = df["gvkey"].astype(int)
-    return (
-        df[["gvkey", "fyear", "misstate"]]
-        .drop_duplicates(subset=["gvkey", "fyear"])
-        .reset_index(drop=True)
-    )
+    df = (df[["gvkey", "fyear", "misstate"]].fillna({"misstate": 0}).astype(int)
+          .drop_duplicates(subset=["gvkey", "fyear"]))
+    if limit:
+        # Ngẫu nhiên nhưng giữ tỷ lệ nhãn × năm, để số liệu chạy thử suy ra được cả tập
+        df = (df[df["fyear"] >= 1996].sample(frac=1, random_state=42)
+              .sort_values(["misstate", "fyear"], kind="stable"))
+        df = df.iloc[np.linspace(0, len(df) - 1, min(limit, len(df))).round().astype(int)]
+    return df.reset_index(drop=True)
 
 
-def load_gvkey_to_cik() -> dict:
-    """
-    Đọc identifiers.csv và tự dò tên cột ('gvkey' và cột chứa 'cik').
-    Trả về dict {gvkey: cik (int, chưa pad 0)}.
-    """
-    if not IDENT_PATH.exists():
-        raise FileNotFoundError(
-            f"Không thấy {IDENT_PATH.name}. File này nằm cùng repo với "
-            "data_FraudDetection_JAR2020.csv trên GitHub JarFraud/FraudDetection."
-        )
-    ident = pd.read_csv(IDENT_PATH)
-    cols_lower = {c.lower(): c for c in ident.columns}
+def load_gvkey_to_cik() -> dict[int, list[tuple[int, float, float]]]:
+    """{gvkey: [(cik, ngày đầu, ngày cuối), ...]}, ngày tính bằng số ngày từ 1970-01-01."""
+    if CROSSWALK_PATH.exists():
+        cw = pd.read_csv(CROSSWALK_PATH)
+    elif IDENT_PATH.exists():
+        cw = pd.read_csv(IDENT_PATH).rename(columns=str.lower)
+        if "cik" not in cw.columns:
+            raise ValueError(f"{IDENT_PATH.name} không có cột CIK và cũng không thấy {CROSSWALK_PATH.name}.")
+        cw = cw.assign(first_date=-np.inf, last_date=np.inf)
+    else:
+        raise FileNotFoundError(f"Không thấy {CROSSWALK_PATH.name} lẫn {IDENT_PATH.name}.")
+    cw = cw[["gvkey", "cik", "first_date", "last_date"]].dropna().drop_duplicates()
+    links: dict[int, list] = {}
+    for gvkey, cik, first, last in cw.itertuples(index=False):
+        links.setdefault(int(gvkey), []).append((int(cik), float(first), float(last)))
+    return links
 
-    gvkey_col = cols_lower.get("gvkey")
-    cik_col = next((cols_lower[c] for c in cols_lower if "cik" in c), None)
 
-    if gvkey_col is None or cik_col is None:
-        raise ValueError(
-            f"Không tìm thấy cột gvkey/CIK trong identifiers.csv. "
-            f"Các cột hiện có: {list(ident.columns)}. "
-            "Hãy mở file để kiểm tra tên cột thật và sửa lại script."
-        )
+def link_gap(links: list[tuple[int, float, float]], cik: int, filing_date: str) -> float:
+    """Số ngày từ ngày nộp 10-K tới thời kỳ CIK gắn với công ty (0 = nằm trong thời kỳ đó)."""
+    filed = (date.fromisoformat(filing_date) - date(1970, 1, 1)).days
+    return min(max(first - filed, filed - last, 0) for c, first, last in links if c == cik)
 
-    ident = ident[[gvkey_col, cik_col]].dropna()
-    ident[gvkey_col] = ident[gvkey_col].astype(int)
-    ident[cik_col] = ident[cik_col].astype(int)
-    return dict(zip(ident[gvkey_col], ident[cik_col]))
+
+def load_figures(gvkeys) -> dict[tuple[int, int], list[float]]:
+    """{(gvkey, fyear): số liệu trong dataset, triệu USD}, dùng để nhận ra 10-K của đúng công ty."""
+    if not DATA_PATH.exists():
+        return {}
+    df = pd.read_csv(DATA_PATH, usecols=["gvkey", "fyear"] + FIGURE_COLS)
+    df = df[df["gvkey"].isin(gvkeys)]
+    return {(g, y): [abs(v) for v in vals if abs(v) >= 1]
+            for g, y, vals in zip(df["gvkey"], df["fyear"], df[FIGURE_COLS].values.tolist())}
+
+
+def figure_match(raw: str, values: list[float]) -> float:
+    """Tỷ lệ số liệu của dataset xuất hiện trong 10-K (10-K ghi theo nghìn, triệu hoặc đô la)."""
+    nums = np.array([float(x.replace(",", "")) for x in
+                     re.findall(r"\d[\d,]*(?:\.\d+)?", re.sub(r"<[^>]*>", " ", raw)) if len(x) < 20])
+    thousands = set(nums.round()) | set((nums[nums >= 1e6] / 1e3).round())
+    millions = set(nums.round(3))
+    hits = [round(v * 1000) in thousands or round(v, 3) in millions or (v >= 100 and round(v, 1) in millions)
+            for v in values]
+    return sum(hits) / len(hits) if hits else 0.0
 
 
 # ---------------------------------------------------------------------------
-# 2. SEC HTTP SESSION + TRA CỨU FILING 10-K (CÓ PHÂN TRANG ARCHIVE)
+# 2. GỌI SEC EDGAR + TÌM 10-K ĐÚNG NĂM TÀI CHÍNH
 # ---------------------------------------------------------------------------
+class SecBlocked(RuntimeError):
+    """SEC từ chối phục vụ (User-Agent sai hoặc vượt tốc độ): phải dừng hẳn."""
+
+
+_local = threading.local()          # mỗi luồng một requests.Session
+_pace_lock = threading.Lock()
+_next_slot = 0.0
+
+
 def validate_user_agent(ua: str) -> None:
     """Kiểm tra User-Agent hợp lệ theo yêu cầu SEC EDGAR trước khi gọi mạng."""
     if not ua or "email@example.com" in ua or "Ten Ho" in ua or "@" not in ua:
-        raise ValueError(
-            "SEC_USER_AGENT chưa được cấu hình hợp lệ (hiện tại: "
-            f"{ua!r}). Hãy sửa thành tên thật và email thật trong "
-            "step5_fetch_10k_text.py theo chính sách SEC EDGAR trước khi chạy."
+        raise SystemExit(
+            "Chưa khai báo SEC_USER_AGENT. SEC bắt buộc tên và email thật, ví dụ (PowerShell):\n"
+            '  $env:SEC_USER_AGENT = "Ho Ten email@that.com"'
         )
 
 
-def sec_get(
-    session: requests.Session | None,
-    url: str,
-    timeout: int = 20,
-    max_retries: int = 3,
-) -> requests.Response | None:
-    """Gọi GET tới SEC EDGAR với retry/backoff cho HTTP 429 và 5xx."""
-    requester = session if session is not None else requests
-    backoffs = [1, 2, 4]
-    last_resp = None
+def sec_get(url: str, timeout: int = 60) -> requests.Response | None:
+    """GET tới SEC, giới hạn tốc độ chung cho mọi luồng.
 
-    for attempt in range(max_retries):
+    Chỉ trả None khi SEC trả lời 404. Lỗi mạng / 5xx thì thử lại rồi ném ngoại lệ, để
+    dòng đó được ghi là lỗi tạm thời chứ không bị hiểu nhầm là "không có 10-K".
+    """
+    global _next_slot
+    if not hasattr(_local, "session"):
+        _local.session = requests.Session()
+        _local.session.headers.update(
+            {"User-Agent": SEC_USER_AGENT, "Accept-Encoding": "gzip, deflate"})
+    error: Exception | None = None
+    for attempt in range(MAX_RETRIES):
+        with _pace_lock:
+            now = time.monotonic()
+            wait = max(_next_slot - now, 0.0)
+            _next_slot = now + wait + 1 / MAX_REQ_PER_SEC
+        time.sleep(wait)
         try:
-            resp = requester.get(url, headers=HEADERS, timeout=timeout)
-            time.sleep(REQUEST_DELAY_SEC)
-            last_resp = resp
+            resp = _local.session.get(url, timeout=timeout)
+        except requests.RequestException as e:
+            error = e
+        else:
             if resp.status_code == 200:
                 return resp
-            if resp.status_code in (429, 500, 502, 503, 504) and attempt < max_retries - 1:
-                time.sleep(backoffs[min(attempt, len(backoffs) - 1)])
-                continue
-            return resp
-        except requests.RequestException:
-            if attempt < max_retries - 1:
-                time.sleep(backoffs[min(attempt, len(backoffs) - 1)])
-                continue
-            return None
-    return last_resp
+            if resp.status_code == 404:
+                return None
+            if resp.status_code == 429 or (
+                resp.status_code == 403 and re.search(r"automated tool|rate threshold", resp.text, re.I)
+            ):
+                raise SecBlocked(f"SEC từ chối (HTTP {resp.status_code}). Kiểm tra SEC_USER_AGENT, "
+                                 "đợi khoảng 10 phút rồi chạy lại, phần đã tải vẫn được giữ.")
+            error = requests.HTTPError(f"HTTP {resp.status_code}")
+        time.sleep(2 ** attempt)
+    raise error
 
 
 def report_date_to_fyear(rdate: str) -> int | None:
-    """
-    Chuyển reportDate ('YYYY-MM-DD') sang năm tài chính Compustat (fyear):
-    nếu tháng kết thúc <= 5 thì fyear = year - 1, ngược lại fyear = year.
-    """
-    if not isinstance(rdate, str):
-        return None
-    m = re.match(r"^\s*(\d{4})-(\d{2})", rdate)
-    if not m:
-        return None
-    year, month = int(m.group(1)), int(m.group(2))
-    if not (1 <= month <= 12):
-        return None
-    return year - 1 if month <= 5 else year
+    """Ngày kết thúc năm tài chính ('YYYY-MM-DD') -> fyear theo Compustat.
 
-
-def get_submissions(cik: int, session: requests.Session | None = None) -> dict | None:
-    url = f"https://data.sec.gov/submissions/CIK{cik:010d}.json"
-    r = sec_get(session, url, timeout=15)
-    if r is None or r.status_code != 200:
-        return None
-    return r.json()
-
-
-def _search_filings_block(block: dict, fyear: int) -> tuple[str, str] | None:
-    """
-    Tìm bản 10-K gốc trong một block filings khớp đúng fyear.
-    Nếu có nhiều bản khớp, chọn bản có filingDate sớm nhất (ưu tiên form '10-K').
-    """
-    if not isinstance(block, dict):
-        return None
-    forms = block.get("form", [])
-    dates = block.get("reportDate", [])
-    fdates = block.get("filingDate", [])
-    accns = block.get("accessionNumber", [])
-    docs = block.get("primaryDocument", [])
-
-    n = min(len(forms), len(dates), len(accns))
-    candidates = []
-    for idx in range(n):
-        form_u = str(forms[idx] or "").strip().upper()
-        if form_u not in ALLOWED_10K_FORMS:
-            continue
-        rdate = dates[idx] if idx < len(dates) else ""
-        if report_date_to_fyear(rdate) != fyear:
-            continue
-        accn = str(accns[idx] or "").strip()
-        if not accn:
-            continue
-        raw_doc = str(docs[idx] or "").strip() if idx < len(docs) else ""
-        doc = raw_doc if raw_doc else f"{accn}.txt"
-        fdate = str(fdates[idx] or "") if idx < len(fdates) else ""
-        sort_key = (fdate if fdate else "9999-99-99", 0 if form_u == "10-K" else 1)
-        candidates.append((sort_key, accn, doc))
-
-    if not candidates:
-        return None
-    candidates.sort(key=lambda x: x[0])
-    _, best_accn, best_doc = candidates[0]
-    return best_accn, best_doc
-
-
-def find_10k_accession(
-    cik: int,
-    submissions: dict,
-    fyear: int,
-    session: requests.Session | None = None,
-    archive_cache: dict | None = None,
-) -> tuple[str, str] | None:
-    """
-    Tra cứu accession 10-K cho đúng fyear: tìm trong filings.recent trước,
-    sau đó duyệt các file archive phân trang trong filings.files nếu cần.
-    """
-    filings = submissions.get("filings", {})
-    hit = _search_filings_block(filings.get("recent", {}), fyear)
-    if hit is not None:
-        return hit
-
-    if archive_cache is None:
-        archive_cache = {}
-
-    for meta in filings.get("files", []):
-        if not isinstance(meta, dict):
-            continue
-        name = meta.get("name")
-        if not name:
-            continue
-        from_str = str(meta.get("filingFrom", ""))
-        to_str = str(meta.get("filingTo", ""))
-        if len(from_str) >= 4 and len(to_str) >= 4 and from_str[:4].isdigit() and to_str[:4].isdigit():
-            from_yr = int(from_str[:4])
-            to_yr = int(to_str[:4])
-            if to_yr < fyear or from_yr > fyear + 2:
-                continue
-
-        if name not in archive_cache:
-            arch_url = f"https://data.sec.gov/submissions/{name}"
-            r = sec_get(session, arch_url, timeout=15)
-            archive_cache[name] = r.json() if (r is not None and r.status_code == 200) else None
-
-        arch_data = archive_cache.get(name)
-        if arch_data:
-            hit = _search_filings_block(arch_data, fyear)
-            if hit is not None:
-                return hit
-
-    return None
-
-
-def fetch_filing_text(
-    cik: int,
-    accession_no: str,
-    primary_doc: str,
-    session: requests.Session | None = None,
-) -> str | None:
-    accn_nodash = accession_no.replace("-", "")
-    url = f"https://www.sec.gov/Archives/edgar/data/{cik}/{accn_nodash}/{primary_doc}"
-    r = sec_get(session, url, timeout=20)
-    if r is None or r.status_code != 200:
-        return None
-    return r.text
-
-
-# ---------------------------------------------------------------------------
-# 3. TRÍCH ĐOẠN MD&A (ITEM 7) TỪ VĂN BẢN 10-K THÔ (TRÁNH MỤC LỤC)
-# ---------------------------------------------------------------------------
-def extract_mda(raw_html_or_text: str) -> tuple[str, str]:
-    """
-    Bóc HTML và trích đoạn MD&A dài nhất (>= 1,000 ký tự) giữa Item 7 và
-    Item 7A/Item 8 (hoặc Item 6 -> Item 7/8 cho 10-KSB) để tránh khớp nhầm
-    dòng ngắn trong Mục lục. Trả về (text, extract_mode).
+    Compustat: kết thúc tháng 1–5 thì thuộc fyear của năm trước. Lùi 7 ngày vì công ty dùng
+    năm 52–53 tuần có thể kết thúc đầu tháng 6 mà Compustat vẫn tính là tháng 5
+    (Herman Miller kết thúc 01/06/2002 -> fyear 2001 trong dataset).
     """
     try:
-        from bs4 import BeautifulSoup
-        text = BeautifulSoup(raw_html_or_text, "lxml").get_text(" ", strip=True)
-    except ImportError:
-        text = re.sub(r"<[^>]+>", " ", raw_html_or_text)
+        d = date.fromisoformat(str(rdate)[:10]) - timedelta(days=7)
+    except ValueError:
+        return None
+    return d.year - 1 if d.month <= 5 else d.year
 
-    text = re.sub(r"\s+", " ", text).strip()
 
-    best_match = ""
-    for pattern in (_MDA_PRIMARY_RE, _MDA_10KSB_RE):
-        candidates = [
-            m.group(1).strip()
-            for m in pattern.finditer(text)
-            if len(m.group(1).strip()) >= 1000
+def _search_filings_block(block: dict, fyear: int) -> list[dict]:
+    """Mọi 10-K gốc của đúng fyear trong một khối filings của EDGAR.
+
+    Ngày kết thúc năm tài chính trong hồ sơ có khi bị ghi nhầm:
+      - ghi luôn ngày nộp (Audubon West, 22/06/2004): không ai nộp xong trong 20 ngày, nên tính
+        fyear theo ngày nộp lùi 90 ngày;
+      - nhầm sang năm trước (Carter's nộp 16/03/2005, ghi 01/01/2004): thử cộng thêm một năm.
+        Báo cáo nộp trễ hơn một năm trông cũng y như vậy, nên bản này mang guess=True và
+        pick_company chỉ nhận khi số liệu của fyear khớp.
+    """
+    hits = []
+    for form, rdate, fdate, accn in zip(
+            block["form"], block["reportDate"], block["filingDate"], block["accessionNumber"]):
+        if not rdate or not ANNUAL_FORM_RE.fullmatch(form.strip()):
+            continue
+        ended, filed = date.fromisoformat(rdate), date.fromisoformat(fdate)
+        days, next_year = (filed - ended).days, str(ended + timedelta(days=365))
+        hit = {"accession": accn, "form": form, "report_date": rdate, "filing_date": fdate, "guess": False}
+        if report_date_to_fyear(rdate if days >= 20 else str(filed - timedelta(days=90))) == fyear:
+            hits.append(hit)
+        elif days > 370 and report_date_to_fyear(next_year) == fyear:
+            hits.append({**hit, "report_date": next_year, "guess": True})
+    return hits
+
+
+def find_10k_accession(cik: int, fyear: int, listings: dict) -> dict | None:
+    """10-K gốc nộp sớm nhất cho fyear. listings nhớ tạm danh mục hồ sơ của từng CIK."""
+    if cik not in listings:
+        resp = sec_get(f"https://data.sec.gov/submissions/CIK{cik:010d}.json")
+        listings[cik] = resp.json()["filings"] if resp is not None else None
+    filings = listings[cik]
+    if filings is None:
+        return None
+    hits = _search_filings_block(filings["recent"], fyear)
+    for page in filings["files"]:      # hồ sơ cũ nằm ở các trang lưu trữ
+        if page["filingTo"][:4] < str(fyear) or page["filingFrom"][:4] > str(fyear + 2):
+            continue
+        if page["name"] not in listings:
+            resp = sec_get(f"https://data.sec.gov/submissions/{page['name']}")
+            listings[page["name"]] = resp.json() if resp is not None else None
+        if listings[page["name"]]:
+            hits += _search_filings_block(listings[page["name"]], fyear)
+    # Bản phải đoán năm và 10-KT (báo cáo năm chuyển tiếp) chỉ dùng khi không có bản khác
+    return min(hits, key=lambda h: (h["guess"], "KT" in h["form"].upper(), h["filing_date"]), default=None)
+
+
+def raw_path(accession: str) -> Path:
+    return RAW_DIR / f"{accession}.txt.gz"
+
+
+def fetch_filing_text(cik: int, accession: str) -> bool:
+    """Tải trọn hồ sơ {accession}.txt, lưu phần 10-K và báo cáo thường niên (EX-13) vào raw_cache.
+
+    Không dùng primaryDocument: EDGAR để trống trường này ở hồ sơ trước ~2001, URL ghép ra
+    khi đó trỏ vào trang liệt kê thư mục chứ không phải 10-K.
+    """
+    path = raw_path(accession)
+    if path.exists():
+        return True
+    resp = sec_get(f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession}.txt")
+    if resp is None:
+        return False
+    try:
+        raw = resp.content.decode("utf-8")
+    except UnicodeDecodeError:
+        raw = resp.content.decode("cp1252", errors="replace")
+    head, *parts = raw.split("<DOCUMENT>")
+    docs = [d for d in parts if re.match(r"\s*<TYPE>\s*(?:10-?K|EX-13)", d, re.I)]
+    if not any(re.match(r"\s*<TYPE>\s*EX", d, re.I) for d in docs):
+        # Có công ty nộp báo cáo thường niên dưới mã phụ lục khác (EX-99, EX-1)
+        docs += [d for d in parts if d not in docs
+                 and re.search(r"discussion\s+(?:and|&(?:amp;)?)\s+analysis", d, re.I)]
+    if not docs:
+        raise ValueError(f"{accession}: không có tài liệu 10-K")
+    tmp = path.with_suffix(".tmp")
+    with gzip.open(tmp, "wt", encoding="utf-8") as f:
+        f.write("<DOCUMENT>".join([head, *docs]))
+    tmp.replace(path)
+    return True
+
+
+def pick_company(hits: list[dict], values: list[list[float]]) -> dict | None:
+    """Chọn 10-K của đúng công ty, đúng năm; None nếu không bản nào khớp số liệu.
+
+    Một gvkey có thể gắn với nhiều CIK (sáp nhập, tách công ty) và bảng CIK có vài liên kết sai
+    thời kỳ. Chỉ một CIK có hiệu lực lúc nộp thì tin ngay; còn lại phải đối chiếu số liệu.
+    Ưu tiên số liệu của chính năm fyear. Nếu năm đó không bên nào khớp (dataset đôi khi dùng số
+    đã điều chỉnh lại) thì xét thêm năm fyear-1. values: [số liệu fyear, số liệu fyear-1].
+    """
+    sure = [h for h in hits if h["gap"] <= MAX_LINK_GAP_DAYS and not h["guess"]]
+    if len(sure) == 1:
+        return sure[0]
+    for h in sure or hits:
+        this = last = 0.0
+        if fetch_filing_text(h["cik"], h["accession"]):
+            with gzip.open(raw_path(h["accession"]), "rt", encoding="utf-8") as f:
+                raw = f.read()
+            this, last = (figure_match(raw, v) for v in values)
+        h["match"] = this if h["guess"] else max(this, last)
+        h["rank"] = (this if this >= MIN_FIGURE_MATCH else 0.0, last, "KT" not in h["form"].upper(), -h["gap"])
+    best = max(sure or hits, key=lambda h: h["rank"])
+    return best if sure or best["match"] >= MIN_FIGURE_MATCH else None
+
+
+def fetch_company(gvkey: int, links: list, wanted: list[tuple[int, int]], figures: dict) -> list[dict]:
+    """Tìm và tải 10-K cho mọi (fyear, misstate) cần của một công ty."""
+    listings: dict = {}
+    ciks = list(dict.fromkeys(cik for cik, _, _ in links))
+    records = []
+    for fyear, misstate in wanted:
+        rec = {"gvkey": gvkey, "fyear": fyear, "misstate": misstate, "cik": ciks[0] if ciks else "",
+               "status": "no_10k_for_fyear" if ciks else "skip_no_cik"}
+        try:
+            hits = [{**hit, "cik": cik, "gap": link_gap(links, cik, hit["filing_date"])}
+                    for cik in ciks for hit in [find_10k_accession(cik, fyear, listings)] if hit]
+            if hits:
+                best = pick_company(hits, [figures.get((gvkey, y), []) for y in (fyear, fyear - 1)])
+                if not all(h["guess"] for h in hits):
+                    rec["status"] = "cik_mismatch"
+                if best:
+                    ok = fetch_filing_text(best["cik"], best["accession"])
+                    rec.update({k: best[k] for k in ("cik", "accession", "form", "report_date", "filing_date")},
+                               status="downloaded" if ok else "download_failed")
+        except SecBlocked:
+            raise
+        except Exception as e:  # noqa: BLE001 — ghi lỗi của dòng này rồi làm tiếp
+            rec["status"] = f"error:{str(e)[:80] or type(e).__name__}"
+        records.append(rec)
+    return records
+
+
+# ---------------------------------------------------------------------------
+# 3. TRÍCH ĐOẠN MD&A TỪ 10-K GỐC
+# ---------------------------------------------------------------------------
+_INLINE_HTML = re.compile(r"<(?:html|body|div|p|br|font)\b", re.I)
+_BLOCK_TAG = re.compile(
+    r"</?(?:p|div|br|hr|h[1-6]|li|ul|ol|dl|dt|dd|table|tr|td|th|center|blockquote|pre|page|text|title)\b[^<>]*>",
+    re.I)
+_ANY_TAG = re.compile(r"</?[a-z!?][^<>]*>", re.I)
+
+# Chỉ nhận tiêu đề ở ĐẦU DÒNG và viết hoa chữ đầu: câu dẫn chiếu kiểu 'see "Item 7. Management's…"'
+# thường nằm giữa dòng; câu bị ngắt đúng chỗ đó thì _headings() loại nốt.
+_LINE = r"(?:^|\n)[^\w\n\"“”'‘’(]{0,12}"        # cho phép ký hiệu trang trí: '/ /', '•', '--'
+_ITEM_HEAD = re.compile(
+    _LINE + r"(?i:(?:part\s+i{1,3}v?\W+)?i?tems?)[\s.]*\(?(?:\d{1,2}[ABab]?|[IVX]{1,4})\b"
+    r"[)\s.:;,\-–—]*(?=[A-Z(]|(?i:and)\s+(?:Item\s*)?7\.?A)")
+_MDA_TITLE = re.compile(
+    r"(?:and\s+(?:item\s*)?7\.?a[\s.:;,\-–—]*)?(?:[A-Z][^\n]{0,40}\s[\-–—]\s)?"      # 'Item 6 - ABC INC. - Management's…'
+    r"management\W{0,3}s?\W{1,3}(?:financial\s+)?(?:discussion|analysis)", re.I)
+# Có công ty đặt tên khác cho MD&A
+_REVIEW_TITLE = re.compile(
+    r"(?:management\W{0,3}s?\s+)?(?:financial|operating|operational)\s+(?:review|discussion|commentary)"
+    r"|management\W{0,3}s?\s+review"
+    r"|(?:review|discussion|analysis)\s+(?:and\s+analysis\s+)?of\s+(?:the\s+)?(?:consolidated\s+)?"
+    r"(?:financial|operations|operating|results)"
+    r"|(?:consolidated\s+)?results\s+of\s+operations"
+    r"|(?:management\W{0,3}s?\s+)?plan\s+of\s+operations?", re.I)      # Item 6 của 10-KSB
+_MDA_HEAD = re.compile(_LINE + r"(?=[A-Z])(?i:(?:item\s*\d{1,2}[\s.:;,\-–—]*)?" + _MDA_TITLE.pattern + ")")
+_REVIEW_HEAD = re.compile(_LINE + r"(?=[A-Z])(?i:" + _REVIEW_TITLE.pattern + ")")
+# Báo cáo thường niên (EX-13) không đánh số mục: MD&A kết thúc khi sang phần báo cáo tài chính
+_FS_HEAD = re.compile(
+    _LINE + r"(?=[A-Z])(?i:(?:part\s+i{1,3}v?\W+)?items?\s*\d"
+    r"|reports?\s+of\s+(?:independent|management|\w+\s*&)"
+    r"|independent\s+(?:public\s+)?(?:auditor|accountant)"
+    r"|management\W{0,3}s?\s+(?:report|responsibility|statement\s+of)"
+    r"|(?:index\s+to\s+)?(?:(?:consolidated|combined)\s+(?:and\s+)?)*(?:financial\s+statements|balance\s+sheets?)"
+    r"|(?:(?:consolidated|combined)\s+(?:and\s+)?)*statements?\s+of\s+(?:consolidated\s+)?"
+    r"(?:income|operations|earnings|cash|financial\s+(?:position|condition))"
+    r"|notes\s+to\s+(?:the\s+)?(?:consolidated\s+)?financial"
+    r"|selected\s+(?:consolidated\s+)?(?:financial|quarterly)"
+    r")")
+# Báo cáo kiểm toán / thuyết minh nằm ngay sau MD&A mà không có dòng 'Item 8' ngăn cách
+_AUDIT_HEAD = re.compile(
+    _LINE + r"(?=[A-Z])(?i:reports?\s+of\s+independent\s+(?:certified\s+|registered\s+)?(?:public\s+)?(?:accountant|auditor|accounting)"
+    r"|independent\s+(?:public\s+)?(?:auditors?|accountants?)\W{1,3}s?\s*reports?"
+    r"|notes\s+to\s+(?:the\s+)?(?:consolidated\s+)?financial\s+statements\W*(?=\n))")
+# Item 7 chỉ ghi "xem báo cáo thường niên, trang 18–21": nội dung thật nằm ở EX-13
+_BY_REFERENCE = re.compile(
+    r"(?:annual\s+report|share\s*holders|stock\s*holders|pages?\s+\d|exhibit\s*\(?13)[^.]{0,250}"
+    r"incorporated\s+(?:herein\s+|in\s+this\s+\w+\s+)?by\s+(?:this\s+)?reference", re.I)
+
+
+def html_to_lines(doc: str) -> str:
+    """Bóc thẻ, mỗi khối (đoạn, ô bảng, …) thành một dòng, giữ dòng trống giữa các đoạn. Không cần bs4.
+
+    Thẻ trong dòng bị bỏ mà không chèn dấu cách, để '<font>M</font>ANAGEMENT' vẫn liền một từ.
+    """
+    if len(_INLINE_HTML.findall(doc)) > 5:       # HTML: xuống dòng trong mã nguồn không có nghĩa
+        doc = re.sub(r"<!--.*?-->|<(script|style)\b.*?</\1\s*>", " ", doc, flags=re.S | re.I)
+        doc = re.sub(r"\s+", " ", doc)
+    doc = html.unescape(_ANY_TAG.sub("", _BLOCK_TAG.sub("\n", doc))).replace("\xa0", " ")
+    doc = re.sub(r" ?\n ?", "\n", re.sub(r"[^\S\n]+", " ", doc))
+    return re.sub(r"\n{3,}", "\n\n", doc).strip()
+
+
+# Dòng kết thúc bằng những từ này thì câu còn tiếp ở dòng sau
+_OPEN_LINE = re.compile(
+    r"(?:[,&(“]|\b(?:the|to|of|in|our|and|or|with|on|for|an?|from|by|see|at|its|their|this|under|consolidated"
+    r"|related|accompanying|audited|unaudited|following))$", re.I)
+
+
+def _headings(rx: re.Pattern, text: str) -> list[re.Match]:
+    """Các chỗ rx khớp là tiêu đề thật, bỏ câu văn bị ngắt dòng.
+
+    Không có dòng trống ở trên, và dòng liền trước chưa hết câu ('… in conjunction with the') thì
+    đây chỉ là phần còn lại của câu đó ('Consolidated Financial Statements and Notes thereto').
+    """
+    out = []
+    for m in rx.finditer(text):
+        prev = text[text.rfind("\n", 0, m.start()) + 1:m.start()]     # rỗng nếu có dòng trống
+        if not (_OPEN_LINE.search(prev) or (60 <= len(prev) <= 140 and prev[-1].islower())):
+            out.append(m)
+    return out
+
+
+def _longest_section(text: str, marks: list[tuple[int, bool]]) -> str:
+    """Đoạn dài nhất từ một tiêu đề MD&A tới tiêu đề mục khác. marks: (vị trí, là MD&A?).
+
+    Tiêu đề MD&A lặp lại khi đoạn đang mở là dòng đầu trang ('… (Continued)'), bỏ qua.
+    Dòng trong mục lục cho đoạn rất ngắn nên không bao giờ thắng mục thật.
+    """
+    best, start = "", None
+    for pos, is_mda in sorted(marks) + [(len(text), False)]:
+        if is_mda:
+            start = pos if start is None else start
+        elif start is not None:
+            best, start = max(best, text[start:pos].strip(), key=len), None
+    return best
+
+
+def extract_mda(raw: str) -> tuple[str, str]:
+    """Trả về (đoạn MD&A, cách trích); ("", "") nếu không tìm thấy.
+
+    item7  mục 'Item 7. Management's Discussion…' (Item 6 với 10-KSB) trong 10-K
+    ex13   10-K dẫn chiếu sang báo cáo thường niên đính kèm (EX-13)
+    title  trong 10-K nhưng tiêu đề MD&A không kèm số mục
+    exhibit  báo cáo thường niên nộp dưới mã phụ lục khác. Xét sau 'title', vì EX-99 cũng có thể
+             là bản cáo bạch chứa MD&A của kỳ khác (Ziff-Davis 1999)
+    review mang tên khác ('Financial Review', 'Results of Operations', 'Plan of Operation')
+    """
+    docs = [(re.match(r"\s*<TYPE>\s*(\S+)", d).group(1).upper(), html_to_lines(d))
+            for d in raw.split("<DOCUMENT>")[1:]]
+    main = [t for kind, t in docs if not kind.startswith("EX")]
+    ex13 = [t for kind, t in docs if kind.startswith("EX-13")]
+    other = [t for kind, t in docs if kind.startswith("EX") and not kind.startswith("EX-13")]
+
+    def by_item(text: str) -> str:
+        return _longest_section(text, [
+            (m.start(), bool(_MDA_TITLE.match(text, m.end()) or _REVIEW_TITLE.match(text, m.end())))
+            for m in _headings(_ITEM_HEAD, text)] + [(m.start(), False) for m in _headings(_AUDIT_HEAD, text)])
+
+    def by_title(text: str, head: re.Pattern = _MDA_HEAD) -> str:
+        starts = [m.start() for m in _headings(head, text)]
+        # 'Selected Financial Data' ngay dưới tiêu đề MD&A là bảng mở đầu của chính MD&A
+        ends = [m.start() for m in _headings(_FS_HEAD, text)
+                if not ("selected" in m.group().lower() and any(0 < m.start() - p < 300 for p in starts))]
+        return _longest_section(text, [(p, True) for p in starts] + [(p, False) for p in ends])
+
+    def by_review(text: str) -> str:
+        return by_title(text, _REVIEW_HEAD)
+
+    short = []
+    for mode, find, texts in (("item7", by_item, main), ("ex13", by_title, ex13), ("title", by_title, main),
+                              ("exhibit", by_title, other), ("review", by_review, ex13 + other),
+                              ("review", by_review, main)):
+        if short and texts is main and mode == "review":
+            break                      # 'Results of Operations' trong 10-K có thể thuộc phần thuyết minh
+        mda = max(map(find, texts), key=len, default="")
+        if len(mda) >= SHORT_MDA_CHARS:
+            return mda, mode
+        # Đoạn ngắn: có thể là MD&A của công ty nhỏ, có thể chỉ là câu dẫn sang phần khác,
+        # nên chỉ dùng khi các cách còn lại không cho đoạn đầy đủ
+        if len(mda) >= MIN_MDA_CHARS and not _BY_REFERENCE.search(mda[:1500]):
+            short.append((mda, mode))
+    return short[0] if short else ("", "")
+
+
+def extract_row(rec: dict) -> dict:
+    """Trích MD&A cho một dòng đã tải, ghi ra text_cache_v2 và trả về rec đã cập nhật."""
+    with gzip.open(raw_path(rec["accession"]), "rt", encoding="utf-8") as f:
+        mda, mode = extract_mda(f.read())
+    out = CACHE_DIR / f"{rec['gvkey']}_{rec['fyear']}.txt"
+    if mda:
+        out.write_text(mda, encoding="utf-8")
+    else:
+        out.unlink(missing_ok=True)
+    return {**rec, "status": "ok" if mda else "no_mda", "extract_mode": mode, "n_chars": len(mda),
+            "text_file": out.name if mda else "", "md5": hashlib.md5(mda.encode("utf-8")).hexdigest()}
+
+
+# ---------------------------------------------------------------------------
+# 4. RESUME & MAIN
+# ---------------------------------------------------------------------------
+def load_index() -> dict[tuple[int, int], dict]:
+    if not INDEX_PATH.exists():
+        return {}
+    df = pd.read_csv(INDEX_PATH, dtype=str, keep_default_na=False)
+    df = df.astype({"gvkey": int, "fyear": int, "misstate": int})
+    return {(r["gvkey"], r["fyear"]): r for r in df.to_dict("records")}
+
+
+def save_index(index: dict[tuple[int, int], dict]) -> None:
+    df = pd.DataFrame(list(index.values())).reindex(columns=INDEX_COLS).sort_values(["fyear", "gvkey"])
+    tmp = INDEX_PATH.with_suffix(".tmp")
+    df.to_csv(tmp, index=False)
+    tmp.replace(INDEX_PATH)
+
+
+def has_raw(rec: dict | None) -> bool:
+    return bool(rec and rec.get("accession") and raw_path(rec["accession"]).exists())
+
+
+def download(todo: pd.DataFrame, links: dict, index: dict) -> None:
+    """Tải song song theo công ty, lưu index định kỳ để dừng giữa chừng vẫn chạy tiếp được."""
+    figures = load_figures(set(todo["gvkey"]))
+    with ThreadPoolExecutor(WORKERS) as pool:
+        futures = [
+            pool.submit(fetch_company, int(g), links.get(int(g), []),
+                        x[["fyear", "misstate"]].values.tolist(), figures)
+            for g, x in todo.groupby("gvkey")
         ]
-        if candidates:
-            best_match = max(candidates, key=len)
-            break
-
-    if best_match:
-        return best_match, "mda_matched"
-
-    return text[:20000], "fallback"
-
-
-# ---------------------------------------------------------------------------
-# 4. RESUME & MAIN LOOP
-# ---------------------------------------------------------------------------
-def _load_existing_index(index_path: Path) -> dict[tuple[int, int], dict]:
-    """Đọc fetch_index.csv cũ để resume các dòng đã xử lý chắc chắn."""
-    done_map: dict[tuple[int, int], dict] = {}
-    if not index_path.exists():
-        return done_map
-
-    prev = pd.read_csv(index_path)
-    for row in prev.to_dict("records"):
-        key = (int(row["gvkey"]), int(row["fyear"]))
-        status = str(row.get("status", ""))
-        tfile = str(row.get("text_file", "") or "")
-        if "extract_mode" not in row or pd.isna(row.get("extract_mode")):
-            row["extract_mode"] = ""
-
-        if status == "ok" and tfile:
-            fpath = CACHE_DIR / tfile
-            if fpath.exists() and fpath.stat().st_size > 0:
-                done_map[key] = row
-        elif status in DETERMINISTIC_MISSES:
-            done_map[key] = row
-    return done_map
+        try:
+            for i, fut in enumerate(as_completed(futures), start=1):
+                for rec in fut.result():
+                    index[rec["gvkey"], rec["fyear"]] = rec
+                if i % CHECKPOINT_EVERY == 0 or i == len(futures):
+                    save_index(index)
+                    print(f"  [{i}/{len(futures)} công ty] đã tải {sum(map(has_raw, index.values())):,} báo cáo",
+                          flush=True)
+        except BaseException:          # bị SEC chặn hoặc Ctrl+C: giữ phần đã tải
+            pool.shutdown(wait=False, cancel_futures=True)
+            save_index(index)
+            raise
 
 
-def _save_index(records_map: dict[tuple[int, int], dict], ordered_keys: list[tuple[int, int]], index_path: Path) -> None:
-    ordered_recs = [records_map[k] for k in ordered_keys if k in records_map]
-    extra_recs = [v for k, v in records_map.items() if k not in set(ordered_keys)]
-    df_out = pd.DataFrame(ordered_recs + extra_recs)
-    df_out.to_csv(index_path, index=False)
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Tải MD&A từ 10-K trên SEC EDGAR")
+    ap.add_argument("--limit", type=int, help="chạy thử N dòng, giữ tỷ lệ nhãn × năm của cả tập")
+    args = ap.parse_args()
+    for d in (OUT_DIR, RAW_DIR, CACHE_DIR):
+        d.mkdir(parents=True, exist_ok=True)
 
-
-def main():
     print("=" * 65)
     print("STEP 5 (MULTIMODAL): TẢI TEXT MD&A TỪ SEC EDGAR")
     print("=" * 65)
+    rows = load_target_rows(args.limit)
+    links = load_gvkey_to_cik()
+    index = load_index()
+    keys = list(zip(rows["gvkey"], rows["fyear"]))
+    done = [has_raw(index.get(k)) or index.get(k, {}).get("status") in MISSES for k in keys]
+    todo = rows[~np.array(done, dtype=bool)]
+    print(f"  Số dòng cần xử lý : {len(rows):,}  (đã có sẵn {len(rows) - len(todo):,})")
 
-    validate_user_agent(SEC_USER_AGENT)
+    if len(todo):
+        validate_user_agent(SEC_USER_AGENT)
+        download(todo, links, index)
 
-    rows = load_target_rows()
-    gvkey_to_cik = load_gvkey_to_cik()
+    # Luôn trích lại từ raw_cache (không dùng mạng), để sửa cách trích thì chỉ cần chạy lại
+    with ProcessPoolExecutor(min(6, os.cpu_count() or 1)) as pool:
+        for rec in pool.map(extract_row, [r for r in index.values() if has_raw(r)], chunksize=16):
+            index[rec["gvkey"], rec["fyear"]] = rec
+    first_year: dict[str, int] = {}
+    for rec in sorted((r for r in index.values() if r["status"] == "ok"), key=lambda r: r["fyear"]):
+        if first_year.setdefault(rec["md5"], rec["fyear"]) != rec["fyear"]:
+            rec["status"] = "repeated_mda"
+    save_index(index)
 
-    if LIMIT_ROWS:
-        # Chọn mẫu ngẫu nhiên theo công ty (gvkey) hậu 1996, hoàn toàn độc lập với misstate
-        eligible = rows[(rows["fyear"] >= 1996) & (rows["gvkey"].isin(gvkey_to_cik))].copy()
-        rng = np.random.default_rng(42)
-        shuffled_gvkeys = rng.permutation(eligible["gvkey"].unique())
-        counts = eligible["gvkey"].value_counts().to_dict()
-        chosen_gvkeys = []
-        acc = 0
-        for gk in shuffled_gvkeys:
-            chosen_gvkeys.append(gk)
-            acc += counts.get(gk, 0)
-            if acc >= LIMIT_ROWS:
-                break
-        rows = (
-            eligible[eligible["gvkey"].isin(chosen_gvkeys)]
-            .sort_values(["gvkey", "fyear"])
-            .head(LIMIT_ROWS)
-            .reset_index(drop=True)
-        )
-
-    print(f"  Số dòng cần xử lý : {len(rows):,}")
-    print(f"  Số gvkey có CIK   : {rows['gvkey'].isin(gvkey_to_cik).sum():,} / {len(rows):,}")
-    print()
-
-    index_path = OUT_DIR / "fetch_index.csv"
-    done_map = _load_existing_index(index_path)
-    if done_map:
-        print(f"  [Resume] Tìm thấy {len(done_map):,} dòng đã xử lý từ fetch_index.csv")
-
-    records_map: dict[tuple[int, int], dict] = dict(done_map)
-    ordered_keys = [(int(r.gvkey), int(r.fyear)) for r in rows.itertuples(index=False)]
-
-    submissions_cache: dict[int, dict | None] = {}
-    archive_cache: dict[str, dict | None] = {}
-    newly_processed = 0
-
-    with requests.Session() as session:
-        session.headers.update(HEADERS)
-
-        for i, row in enumerate(rows.itertuples(index=False), start=1):
-            gvkey, fyear, misstate = int(row.gvkey), int(row.fyear), row.misstate
-            key = (gvkey, fyear)
-
-            if key in done_map:
-                continue
-
-            out_path = CACHE_DIR / f"{gvkey}_{fyear}.txt"
-            cik = gvkey_to_cik.get(gvkey)
-
-            # Nếu file cache đã có sẵn trên đĩa và khác rỗng -> dùng lại ngay
-            if out_path.exists() and out_path.stat().st_size > 0:
-                cached_text = out_path.read_text(encoding="utf-8", errors="ignore")
-                records_map[key] = {
-                    "gvkey": gvkey,
-                    "fyear": fyear,
-                    "misstate": misstate,
-                    "cik": cik,
-                    "status": "ok",
-                    "extract_mode": "cached",
-                    "n_chars": len(cached_text),
-                    "text_file": out_path.name,
-                }
-                newly_processed += 1
-                if newly_processed % CHECKPOINT_EVERY == 0:
-                    _save_index(records_map, ordered_keys, index_path)
-                continue
-
-            status = "skip_no_cik"
-            extract_mode = ""
-            n_chars = 0
-
-            if cik is not None:
-                try:
-                    if cik not in submissions_cache:
-                        submissions_cache[cik] = get_submissions(cik, session=session)
-                    submissions = submissions_cache[cik]
-
-                    if submissions is None:
-                        status = "cik_not_found_on_edgar"
-                    else:
-                        hit = find_10k_accession(
-                            cik,
-                            submissions,
-                            fyear,
-                            session=session,
-                            archive_cache=archive_cache,
-                        )
-                        if hit is None:
-                            status = "no_10k_for_fyear"
-                        else:
-                            accn, doc = hit
-                            raw = fetch_filing_text(cik, accn, doc, session=session)
-                            if raw is None:
-                                status = "download_failed"
-                            else:
-                                mda, extract_mode = extract_mda(raw)
-                                if mda.strip():
-                                    out_path.write_text(mda, encoding="utf-8")
-                                    n_chars = len(mda)
-                                    status = "ok"
-                                else:
-                                    status = "empty_extracted_text"
-                except Exception as e:  # noqa: BLE001 — log và tiếp tục batch
-                    status = f"error:{type(e).__name__}"
-
-            records_map[key] = {
-                "gvkey": gvkey,
-                "fyear": fyear,
-                "misstate": misstate,
-                "cik": cik,
-                "status": status,
-                "extract_mode": extract_mode,
-                "n_chars": n_chars,
-                "text_file": out_path.name if status == "ok" else "",
-            }
-            newly_processed += 1
-
-            if newly_processed % CHECKPOINT_EVERY == 0:
-                _save_index(records_map, ordered_keys, index_path)
-
-            if i % 25 == 0 or i == len(rows):
-                n_ok = sum(
-                    1 for k in ordered_keys[:i]
-                    if k in records_map and records_map[k]["status"] == "ok"
-                )
-                print(f"  [{i}/{len(rows)}] ok={n_ok} ({n_ok / i * 100:.1f}%)")
-
-    _save_index(records_map, ordered_keys, index_path)
-    log_df = pd.DataFrame([records_map[k] for k in ordered_keys if k in records_map])
-
-    print()
-    print("=" * 65)
-    print("  TỔNG KẾT TỶ LỆ TẢI THÀNH CÔNG")
-    print("=" * 65)
-    print(log_df["status"].value_counts().to_string())
-
-    ok_df = log_df[log_df["status"] == "ok"]
-    if len(ok_df) > 0:
-        print("\n  Chế độ trích xuất (trong nhóm status=ok):")
-        print(ok_df["extract_mode"].value_counts().to_string())
-
-    print()
-    print("  Tỷ lệ 'ok' theo năm (để đưa vào phần Data Limitations của báo cáo):")
-    coverage_by_year = log_df.groupby("fyear")["status"].apply(
-        lambda s: (s == "ok").mean() * 100
-    ).round(1)
-    print(coverage_by_year.to_string())
-
-    print()
-    print("  Saved: multimodal/outputs/fetch_index.csv")
-    print("  Text cache: multimodal/text_cache/*.txt")
-    print()
-    print("Tiếp theo: chạy  python step6_text_embeddings.py")
-    print("=" * 65)
+    log = pd.DataFrame([index[k] for k in keys])
+    log["ok"] = log["status"].eq("ok")
+    print("\n  Kết quả:")
+    print(log["status"].value_counts().to_string())
+    print("\n  Cách trích MD&A:")
+    print(log.loc[log["ok"], "extract_mode"].value_counts().to_string())
+    print("\n  Tỷ lệ có MD&A (%) theo năm và nhãn (đưa vào Data Limitations):")
+    print((log.pivot_table(index="fyear", columns="misstate", values="ok", margins=True) * 100).round(1).to_string())
+    print(f"\n  Lưu: {INDEX_PATH.relative_to(PROJECT_ROOT)} và {CACHE_DIR.relative_to(PROJECT_ROOT)}")
 
 
 if __name__ == "__main__":
