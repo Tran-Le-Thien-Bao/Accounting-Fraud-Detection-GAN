@@ -1,0 +1,13 @@
+﻿Nhãn train,Đánh giá,so sánh,ΔAUC_mean,seed_ΔAUC>0,ΔAUC_CI95,ΔAP_mean,seed_ΔAP>0,ΔAP_CI95
+gốc,FULL,A+LM vs A. Tabular,0.0093,5/5,"[-0.0085, +0.0271]",0.0304,5/5,"[+0.0075, +0.0553]"
+gốc,FULL,B+LM vs B. Tabular+FinBERT,-0.0021,1/5,"[-0.0134, +0.0058]",0.0108,5/5,"[-0.0057, +0.0240]"
+gốc,FULL,B. Tabular+FinBERT vs A. Tabular,0.0308,5/5,"[+0.0034, +0.0634]",0.0286,5/5,"[-0.0135, +0.0791]"
+gốc,UNSEEN,A+LM vs A. Tabular,0.0013,3/5,"[-0.0242, +0.0239]",0.012,5/5,"[-0.0111, +0.0379]"
+gốc,UNSEEN,B+LM vs B. Tabular+FinBERT,-0.0094,0/5,"[-0.0251, +0.0006]",-0.0035,1/5,"[-0.0186, +0.0098]"
+gốc,UNSEEN,B. Tabular+FinBERT vs A. Tabular,0.0339,5/5,"[-0.0034, +0.0755]",0.0194,5/5,"[-0.0242, +0.0646]"
+gán lại (serial),FULL,A+LM vs A. Tabular,0.0004,2/5,"[-0.0213, +0.0241]",0.0036,5/5,"[-0.0247, +0.0272]"
+gán lại (serial),FULL,B+LM vs B. Tabular+FinBERT,0.0067,4/5,"[-0.0094, +0.0199]",0.0046,3/5,"[-0.0080, +0.0196]"
+gán lại (serial),FULL,B. Tabular+FinBERT vs A. Tabular,0.0157,5/5,"[-0.0233, +0.0633]",-0.0,3/5,"[-0.0441, +0.0414]"
+gán lại (serial),UNSEEN,A+LM vs A. Tabular,-0.0107,0/5,"[-0.0382, +0.0200]",-0.0022,2/5,"[-0.0295, +0.0258]"
+gán lại (serial),UNSEEN,B+LM vs B. Tabular+FinBERT,-0.0045,1/5,"[-0.0232, +0.0104]",-0.0027,1/5,"[-0.0175, +0.0138]"
+gán lại (serial),UNSEEN,B. Tabular+FinBERT vs A. Tabular,0.0116,4/5,"[-0.0317, +0.0673]",-0.009,1/5,"[-0.0576, +0.0386]"

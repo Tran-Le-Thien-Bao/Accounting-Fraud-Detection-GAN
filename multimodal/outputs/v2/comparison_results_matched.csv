@@ -1,0 +1,4 @@
+﻿Setting,Model,N_features,AUC-ROC,Avg Precision,ΔAUC vs Tabular,ΔAP vs Tabular,ΔAUC 95% CI,ΔAP 95% CI,Test fraud rate
+A. Tabular-only,XGBoost,42,0.7188,0.4939,0.0,0.0,,,0.2972
+B. Multimodal,XGBoost,92,0.7424,0.5154,0.0236,0.0215,"[-0.0105, +0.0559]","[-0.0271, +0.0687]",0.2972
+C. Text-only,XGBoost,50,0.7042,0.4909,-0.0146,-0.003,,,0.2972
