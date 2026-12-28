@@ -140,36 +140,34 @@ def run():
 # ---------------------------------------------------------------------------
 # BOOTSTRAP GHÉP CẶP CHO NHIỀU CẤU HÌNH CÙNG LÚC
 # ---------------------------------------------------------------------------
-def boot_scores(y, probs, seed=42, n_boot=s3b.N_BOOT):
-    """AUC và AP của mọi cấu hình trên cùng các mẫu bootstrap.
+def boot_scores(y, probs, firms, seed=42, n_boot=s3b.N_BOOT):
+    """AUC và AP của mọi cấu hình trên cùng các mẫu bootstrap, rút theo công ty.
 
     Dùng cùng chuỗi ngẫu nhiên với s3b.paired_boot nên hiệu giữa hai cấu hình cho đúng CI
     ghép cặp của paired_boot, nhưng chỉ phải sắp xếp mỗi cấu hình một lần (đếm số lần mỗi
     dòng được rút thay vì sắp xếp lại từng mẫu bootstrap).
     """
-    rng = np.random.default_rng(seed)
-    n = len(y)
+    draw = s3b.firm_resampler(firms, seed)
     prep = {k: (np.unique(p, return_inverse=True)[1], np.argsort(-p, kind="mergesort"))
             for k, p in probs.items()}
     out = {k: np.empty((n_boot, 2)) for k in probs}
-    ranks = np.arange(1, n + 1)
     for b in range(n_boot):
-        w = np.bincount(rng.integers(0, n, n), minlength=n)
+        w = draw()
         wp = w * y
         for k, (inv, order) in prep.items():
             pos, neg = np.bincount(inv, wp), np.bincount(inv, w - wp)
             auc = (pos * (np.cumsum(neg) - neg / 2)).sum() / (pos.sum() * neg.sum())
             ys = np.repeat(y[order], w[order])
-            out[k][b] = auc, (np.cumsum(ys) / ranks)[ys == 1].mean()
+            out[k][b] = auc, (np.cumsum(ys) / np.arange(1, len(ys) + 1))[ys == 1].mean()
     return out
 
 
-def check_boot(y, probs, n_boot=40):
+def check_boot(y, probs, firms, n_boot=40):
     """Đối chiếu boot_scores với s3b.paired_boot trên một cặp cấu hình."""
     a, b = "LightGBM|GAN-10", "LightGBM|Baseline"
-    fast = boot_scores(y, {a: probs[a], b: probs[b]}, n_boot=n_boot)
+    fast = boot_scores(y, {a: probs[a], b: probs[b]}, firms, n_boot=n_boot)
     q = np.percentile(fast[a] - fast[b], [2.5, 97.5], axis=0).T
-    ref = np.array(s3b.paired_boot(y, probs[a], probs[b], n_boot=n_boot))
+    ref = np.array(s3b.paired_boot(y, probs[a], probs[b], firms, n_boot=n_boot))
     assert np.abs(q - ref).max() < 1e-6, (q, ref)
 
 
@@ -193,8 +191,9 @@ def deltas_for(ev: str):
     y = y_test[m]
     with np.load(PROBA_NPZ) as z:
         probs = {k: z[k][m] for k in z.files}
-    check_boot(y, probs)
-    boot = boot_scores(y, probs)
+    firms = s3b.test_firms()[m]
+    check_boot(y, probs, firms)
+    boot = boot_scores(y, probs, firms)
     runs = pd.read_csv(RUNS_CSV)
     runs = runs[runs.Eval == ev]
     get = lambda mo, c: runs[(runs.Model == mo) & (runs.Config == c)].set_index("Seed")

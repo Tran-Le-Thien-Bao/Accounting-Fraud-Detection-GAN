@@ -2,7 +2,7 @@
 # STEP 7b (MULTIMODAL) — FUSION TRÊN MẪU GHÉP CẶP, CHỈ CÁC DÒNG CÓ TEXT
 # Đề tài: Financial Transaction Fraud Detection | IE105 — nhánh Multimodal
 #
-# Khác step7_multimodal_fusion.py (chạy trên toàn dataset, đa số dòng không có
+# Khác step 7 cũ (đã bỏ: chạy trên toàn dataset, đa số dòng không có
 # text), step 7b chạy trên MẪU GHÉP CẶP (case-control) và CHỈ giữ dòng có text
 # (fetch_index_v2.status == "ok"). Lý do: fraud có text 94,6% > non-fraud 77,1%,
 # nên nếu đưa dòng không-text vào thì "có/không có text" thành tín hiệu giả của
@@ -74,11 +74,16 @@ N_BOOT = 2000   # bootstrap ghép cặp trên test cho khoảng tin cậy của 
 # ---------------------------------------------------------------------------
 # 1. DỰNG TẬP DỮ LIỆU: matched_sample ∩ status==ok ∩ nộp đúng hạn, join số + embedding
 # ---------------------------------------------------------------------------
+def rows_with_text(index="fetch_index_v2.csv", max_filing_lag=MAX_FILING_LAG_DAYS):
+    """Các dòng (gvkey, fyear, misstate) trích được MD&A và nộp đúng hạn trong một index của step5."""
+    fetch = pd.read_csv(MM_IN_DIR / index)
+    lag = (pd.to_datetime(fetch["filing_date"]) - pd.to_datetime(fetch["report_date"])).dt.days
+    return fetch.loc[(fetch["status"] == "ok") & (lag <= max_filing_lag), ["gvkey", "fyear", "misstate"]]
+
+
 def build_dataset(max_filing_lag=MAX_FILING_LAG_DAYS):
     matched = pd.read_csv(MM_IN_DIR / "matched_sample.csv")
-    fetch = pd.read_csv(MM_IN_DIR / "fetch_index_v2.csv")
-    lag = (pd.to_datetime(fetch["filing_date"]) - pd.to_datetime(fetch["report_date"])).dt.days
-    ok_keys = fetch.loc[(fetch["status"] == "ok") & (lag <= max_filing_lag), ["gvkey", "fyear"]]
+    ok_keys = rows_with_text(max_filing_lag=max_filing_lag)[["gvkey", "fyear"]]
     df = matched.merge(ok_keys, on=["gvkey", "fyear"], how="inner")
 
     # Embedding (thứ tự dòng text_embeddings.npy khớp text_embed_index.csv)
@@ -114,7 +119,7 @@ def scale_tabular(df: pd.DataFrame) -> np.ndarray:
 def prepare_data(max_filing_lag=MAX_FILING_LAG_DAYS):
     """
     Dựng toàn bộ dữ liệu cho thí nghiệm (dùng chung cho step7b và step7c):
-    df, X_tab (42 số đã scale), text_pca (PCA fit trên train), y, mask tr/te, pca.
+    df, X_tab (42 số đã scale), text_pca (PCA fit trên train), y, firm (gvkey), mask tr/te, pca.
     """
     df, text_raw = build_dataset(max_filing_lag)
     X_tab = scale_tabular(df)
@@ -125,7 +130,7 @@ def prepare_data(max_filing_lag=MAX_FILING_LAG_DAYS):
     n_comp = min(TEXT_PCA_MAX, int(tr.sum()))
     pca = PCA(n_components=n_comp, random_state=SEED).fit(text_raw[tr])
     text_pca = pca.transform(text_raw).astype(np.float32)
-    return {"df": df, "X_tab": X_tab, "text_pca": text_pca, "y": y,
+    return {"df": df, "X_tab": X_tab, "text_pca": text_pca, "y": y, "firm": df["gvkey"].values,
             "tr": tr, "te": te, "pca": pca}
 
 
@@ -147,19 +152,41 @@ def fit_predict_xgb(X_tr, y_tr, X_te, seed=SEED):
     return model.predict_proba(X_te)[:, 1]
 
 
-def paired_bootstrap_delta(y, p_new, p_ref, n_boot=N_BOOT, seed=SEED):
-    """CI 95% cho ΔAUC và ΔAP (p_new - p_ref), bootstrap ghép cặp trên test."""
+def firm_draws(firms, n_boot=N_BOOT, seed=SEED):
+    """times[b, i]: số lần mẫu bootstrap b rút dòng i. Rút theo CÔNG TY chứ không theo dòng.
+
+    Các năm của một công ty (thường là cùng một vụ gian lận) không độc lập với nhau, nên phải vào
+    hoặc ra khỏi mẫu cùng lúc. Rút từng dòng riêng lẻ cho khoảng tin cậy hẹp hơn thực tế.
+    """
     rng = np.random.default_rng(seed)
-    n = len(y)
-    d_auc, d_ap = [], []
-    for _ in range(n_boot):
-        i = rng.integers(0, n, n)
-        if y[i].min() == y[i].max():
-            continue
-        d_auc.append(roc_auc_score(y[i], p_new[i]) - roc_auc_score(y[i], p_ref[i]))
-        d_ap.append(average_precision_score(y[i], p_new[i])
-                    - average_precision_score(y[i], p_ref[i]))
-    d_auc, d_ap = np.array(d_auc), np.array(d_ap)
+    firm = np.unique(firms, return_inverse=True)[1]
+    n_firm = firm.max() + 1
+    return np.stack([np.bincount(rng.integers(0, n_firm, n_firm), minlength=n_firm)[firm].astype(np.int16)
+                     for _ in range(n_boot)])
+
+
+def bootstrap_scores(y, p, times):
+    """AUC và AP của bộ điểm p trên mọi mẫu bootstrap cùng lúc; times[b, i] là số lần mẫu b rút dòng i.
+
+    Trùng với kết quả sklearn trên từng mẫu đã lặp dòng, kể cả khi có dòng cùng điểm, nhưng nhanh hơn nhiều.
+    """
+    order = np.argsort(-p, kind="stable")
+    ends = np.flatnonzero(np.append(np.diff(p[order]) != 0, True))   # dòng cuối của mỗi nhóm cùng điểm
+    w = times[:, order]
+    n, tp = np.cumsum(w, axis=1)[:, ends], np.cumsum(w * y[order], axis=1)[:, ends]
+    d_tp, d_fp = np.diff(tp, axis=1, prepend=0), np.diff(n - tp, axis=1, prepend=0)
+    pos, neg = tp[:, -1], (n - tp)[:, -1]
+    with np.errstate(invalid="ignore"):                              # mẫu thiếu một loại nhãn -> nan
+        return ((d_fp * (tp - d_tp / 2)).sum(axis=1) / (pos * neg),
+                (d_tp * tp / np.maximum(n, 1)).sum(axis=1) / pos)
+
+
+def paired_bootstrap_delta(y, p_new, p_ref, firms, n_boot=N_BOOT, seed=SEED):
+    """CI 95% cho ΔAUC và ΔAP (p_new - p_ref), bootstrap ghép cặp trên test, rút theo công ty."""
+    times = firm_draws(firms, n_boot, seed)
+    frauds = times @ y
+    times = times[(frauds > 0) & (frauds < times.sum(axis=1))]       # bỏ mẫu chỉ có một loại nhãn
+    d_auc, d_ap = np.subtract(bootstrap_scores(y, p_new, times), bootstrap_scores(y, p_ref, times))
     return {
         "auc_ci": np.percentile(d_auc, [2.5, 97.5]), "auc_p_le0": (d_auc <= 0).mean(),
         "ap_ci": np.percentile(d_ap, [2.5, 97.5]), "ap_p_le0": (d_ap <= 0).mean(),
@@ -211,7 +238,7 @@ def main():
     res["ΔAUC vs Tabular"] = (res["AUC-ROC"] - a["AUC-ROC"]).round(4)
     res["ΔAP vs Tabular"] = (res["Avg Precision"] - a["Avg Precision"]).round(4)
 
-    boot = paired_bootstrap_delta(y_te, probas["B. Multimodal"], probas["A. Tabular-only"])
+    boot = paired_bootstrap_delta(y_te, probas["B. Multimodal"], probas["A. Tabular-only"], d["firm"][te])
     res["ΔAUC 95% CI"] = ""
     res["ΔAP 95% CI"] = ""
     res.loc[1, "ΔAUC 95% CI"] = f"[{boot['auc_ci'][0]:+.4f}, {boot['auc_ci'][1]:+.4f}]"

@@ -9,6 +9,7 @@
 #   outputs/robustness/summary.csv                       (step3b — 42 biến)
 #   outputs/robustness/ctgan_quality_ks.csv              (chất lượng CTGAN)
 #   multimodal/outputs/v2/serial_check.csv              (step7d — nhánh văn bản, dữ liệu MD&A tải lại)
+#   multimodal/outputs/v2/rolling_text.csv              (step7e — chấm từng năm, đối chứng quy mô)
 # Xuất PNG 300 dpi + PDF vào outputs/charts_v2/. Hình được vẽ đúng khổ in (rộng 16 cm), nên cỡ chữ đặt ở
 # đây là cỡ chữ thật trên giấy; tên hình và điều kiện thí nghiệm nằm ở chú thích trong báo cáo.
 #
@@ -315,16 +316,17 @@ def fig7_shap():
 
 
 def fig8_multimodal():
-    """Nhánh multimodal: A/B/C trong 4 tình huống (multimodal/step7d_serial_check.py)."""
+    """Nhánh multimodal: A/B/C và mốc A_full trong 4 tình huống (multimodal/step7d_serial_check.py)."""
     s = pd.read_csv(MM / "serial_check.csv")
     s["lab"] = s["Nhãn train"].map({"gốc": "Nhãn gốc", "gán lại (serial)": "Gán lại nhãn"}) + "\n" + \
         s["Đánh giá"].map({"FULL": "toàn bộ", "UNSEEN": "vụ mới"})
-    cfg = [("A", "A: 42 biến số", "#7f8c8d"), ("B", "B: số + FinBERT", "#e74c3c"), ("C", "C: chỉ FinBERT", "#5dade2")]
+    cfg = [("A", "A: 42 biến số", "#7f8c8d"), ("B", "B: số + FinBERT", "#e74c3c"), ("C", "C: chỉ FinBERT", "#5dade2"),
+           ("A_full", "A_full: như A, học toàn bộ train", "#1f3a5f")]
     fig, axes = plt.subplots(1, 2, figsize=(WIDTH, 2.9))
     x = np.arange(len(s))
     for ax, k, lab in [(axes[0], "AUC", "AUC"), (axes[1], "AP", "AP")]:
         for i, (c, name, col) in enumerate(cfg):
-            ax.bar(x + (i - 1) * 0.26, s[f"{k}_{c}"], 0.26, color=col, label=name)
+            ax.bar(x + (i - 1.5) * 0.21, s[f"{k}_{c}"], 0.21, color=col, label=name)
         if k == "AUC":
             ax.axhline(0.5, color="#555", ls=":", lw=1.1, label="Xếp ngẫu nhiên"); ax.set_ylim(0.45, 0.80)
         else:
@@ -336,7 +338,8 @@ def fig8_multimodal():
         ax.set_title(f"({'a' if k == 'AUC' else 'b'}) {lab}")
     fig.tight_layout(rect=(0, 0.07, 1, 1))
     h, l = axes[0].get_legend_handles_labels()
-    fig.legend(h[1:] + h[:1], l[1:] + l[:1], loc="lower center", ncol=4, frameon=False, bbox_to_anchor=(0.5, 0))
+    fig.legend(h[1:] + h[:1], l[1:] + l[:1], loc="lower center", ncol=5, frameon=False, fontsize=7.5,
+               columnspacing=1.2, handlelength=1.4, bbox_to_anchor=(0.5, 0))
     save(fig, "fig8_multimodal")
 
 
@@ -368,9 +371,43 @@ def fig10_weight_control():
     save(fig, "fig10_weight_control")
 
 
+def fig11_text_vs_size():
+    """Chấm từng năm (step7e), chỉ vụ mới: văn bản có hơn đúng một con số là tổng tài sản không?"""
+    d = pd.read_csv(MM / "rolling_text.csv")
+    d = d[d["Đánh giá"] == "vụ mới"]
+    pos, ticks = {}, []
+    for base, g in d.groupby("Nền", sort=False):
+        ticks.append((-len(ticks), f"Nền: {base}"))
+        for name in g["Ghép thêm"].unique():
+            pos[base, name] = -len(ticks)
+            ticks.append((-len(ticks), f"+ {name}"))
+    fig, axes = plt.subplots(1, 3, figsize=(WIDTH, 2.9), sharex=True, sharey=True)
+    for ax, (period, g) in zip(axes, d.groupby("Năm chấm", sort=False)):
+        for _, r in g.iterrows():
+            y0, lo, hi = pos[r["Nền"], r["Ghép thêm"]], r["ΔAUC_CI_lo"], r["ΔAUC_CI_hi"]
+            size = "đối chứng" in r["Ghép thêm"]
+            col, mk = (C["GAN-30"], "s") if size else (DOWN, "o")
+            ax.plot([lo, hi], [y0, y0], color=col, lw=1.6, solid_capstyle="round")
+            ax.plot(r["ΔAUC"], y0, mk, ms=5, mew=1.2, markeredgecolor=col, color=col if lo > 0 or hi < 0 else "white")
+        ax.axvline(0, color="black", lw=0.8)
+        ax.set_title(f"{period[0].upper()}{period[1:]} ({g['n_fraud'].iloc[0]} ca)")
+        ax.set_xlabel("ΔAUC")
+        ax.tick_params(axis="y", length=0)
+        ax.grid(axis="y", visible=False)
+    axes[0].set_yticks(*zip(*ticks))
+    for label in axes[0].get_yticklabels():
+        label.set_fontweight("bold" if label.get_text().startswith("Nền") else "normal")
+    handles = [plt.Line2D([], [], color=c, marker=mk, ms=5, lw=1.6, label=t) for c, mk, t in
+               [(DOWN, "o", "Ghép thêm văn bản"), (C["GAN-30"], "s", "Ghép thêm tổng tài sản")]]
+    handles.append(plt.Line2D([], [], color="#555", marker="o", ms=5, mew=1.2, lw=0, markerfacecolor="white", label="Ruột trắng: khoảng tin cậy 95% chứa 0"))
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    fig.legend(handles=handles, loc="lower center", ncol=3, frameon=False, bbox_to_anchor=(0.5, 0))
+    save(fig, "fig11_text_vs_size")
+
+
 FIGURES = {"fig1": fig1_fraud_by_year, "fig2": fig2_ctgan_quality, "fig3": fig3_main_results, "fig4": fig4_roc_pr,
            "fig5": fig5_forest, "fig6": fig6_raw_vs_ratio, "fig7": fig7_shap, "fig8": fig8_multimodal,
-           "fig9": fig9_leakage, "fig10": fig10_weight_control}
+           "fig9": fig9_leakage, "fig10": fig10_weight_control, "fig11": fig11_text_vs_size}
 
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):       # terminal Windows cp1252 không in được tiếng Việt

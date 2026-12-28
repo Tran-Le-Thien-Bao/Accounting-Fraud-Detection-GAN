@@ -15,7 +15,7 @@
 #      kiểm định lại sau khi loại ảnh hưởng của quy mô công ty và năm, mỗi công ty tính
 #      một lần (công ty gian lận trong mẫu lớn hơn hẳn, và MD&A của công ty lớn dài hơn).
 #   2. Thêm LM vào mô hình: A (số) vs A+LM, B (số+FinBERT) vs B+LM, và LM-only;
-#      5 seed XGBoost + CI95 bootstrap ghép cặp (seed-averaged), trong 4 tình huống như
+#      5 seed XGBoost + CI95 bootstrap ghép cặp theo công ty (seed-averaged), trong 4 tình huống như
 #      step7d: nhãn gốc | gán lại (serial fraud) × test FULL | UNSEEN.
 #
 # Từ điển: file LM.csv đi kèm gói `pysentiment2` (pip install pysentiment2).
@@ -203,7 +203,7 @@ def run_models(d: dict, X_lm: np.ndarray) -> tuple[pd.DataFrame, pd.DataFrame]:
                              ("B. Tabular+FinBERT", "A. Tabular")]:
                 da = piv["AUC"][new] - piv["AUC"][ref]
                 dp = piv["AP"][new] - piv["AP"][ref]
-                ci = paired_bootstrap_delta(yte, avg[new], avg[ref])
+                ci = paired_bootstrap_delta(yte, avg[new], avg[ref], d["firm"][te][m])
                 drows.append({
                     **where, "so sánh": f"{new} vs {ref}",
                     "ΔAUC_mean": round(da.mean(), 4), "seed_ΔAUC>0": f"{int((da > 0).sum())}/{len(da)}",

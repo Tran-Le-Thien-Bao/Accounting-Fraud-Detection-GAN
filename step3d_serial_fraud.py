@@ -89,6 +89,7 @@ def report():
     _, seen = serial_masks()
     runs = pd.read_csv(OUT / "serial_runs.csv")
     y_test = np.load(s3b.OUTPUT_DIR / "y_test.npy").astype(int)
+    firms = s3b.test_firms()
     summ = runs.groupby(["Eval", "Model", "Config"])[["AUC", "AP", "P@1%"]].agg(["mean", "std"]).round(4)
     summ.columns = [f"{a}_{b}" for a, b in summ.columns]
     summ = summ.reset_index()
@@ -107,7 +108,7 @@ def report():
             a = r[(r.Model == m1) & (r.Config == c1)].set_index("Seed")
             b = r[(r.Model == m2) & (r.Config == c2)].set_index("Seed")
             da, dp = a.AUC - b.AUC, a.AP - b.AP
-            ci_auc, ci_ap = s3b.paired_boot(y_test[msk], avg(c1, m1)[msk], avg(c2, m2)[msk])
+            ci_auc, ci_ap = s3b.paired_boot(y_test[msk], avg(c1, m1)[msk], avg(c2, m2)[msk], firms[msk])
             drows.append({"Eval": ev, "Mới": f"{m1} {c1}", "Tham chiếu": f"{m2} {c2}",
                           "ΔAUC_mean": round(da.mean(), 4), "seed_ΔAUC>0": f"{(da > 0).sum()}/5",
                           "ΔAUC_CI_lo": round(ci_auc[0], 4), "ΔAUC_CI_hi": round(ci_auc[1], 4),

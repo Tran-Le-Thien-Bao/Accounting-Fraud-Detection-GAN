@@ -4,7 +4,11 @@ outputs/fetch_index.csv
 outputs/text_embed_index.csv
 __pycache__/
 text_cache_v2/
+notes_cache_v2/
 raw_cache/
 outputs/fetch_index_v2.csv
+outputs/fetch_index_holdout.csv
 outputs/v2/*.npy
+outputs/v2/*.npz
 outputs/v2/.step6_progress.npy
+colab/

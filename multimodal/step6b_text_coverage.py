@@ -16,11 +16,10 @@ import sys
 
 import numpy as np
 import pandas as pd
-from transformers import AutoTokenizer
 from transformers.utils import logging as hf_logging
 
 from step6_text_embeddings import (
-    CACHE_DIR, CHUNK_STRIDE, INDEX_PATH, MAX_CHUNKS, MAX_TEXT_CHARS, MAX_TOKENS, MODEL_NAME, OUT_DIR,
+    CACHE_DIR, CHUNK_STRIDE, INDEX_PATH, MAX_CHUNKS, MAX_TEXT_CHARS, MAX_TOKENS, OUT_DIR, load_tokenizer,
 )
 
 MAX_READ = CHUNK_STRIDE * (MAX_CHUNKS - 1) + (MAX_TOKENS - 2)   # 400*7 + 510 = 3.310 token
@@ -31,8 +30,7 @@ def main():
     idx = pd.read_csv(INDEX_PATH)
     ok = idx[idx.status == "ok"].reset_index(drop=True)
     texts = [(CACHE_DIR / f).read_text(encoding="utf-8") for f in ok.text_file]
-    tok = AutoTokenizer.from_pretrained(MODEL_NAME, use_fast=True)
-    assert tok.is_fast
+    tok = load_tokenizer()
 
     n_all, n_cut = np.zeros(len(ok), int), np.zeros(len(ok), int)
     for start in range(0, len(ok), 128):

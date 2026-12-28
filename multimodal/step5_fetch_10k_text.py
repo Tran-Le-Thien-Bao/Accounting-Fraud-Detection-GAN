@@ -19,8 +19,9 @@
 #   multimodal/raw_cache/{accession}.txt.gz       10-K gốc (kèm EX-13), để trích lại
 #                                                 MD&A mà không phải tải lại từ SEC
 #   multimodal/text_cache_v2/{gvkey}_{fyear}.txt  đoạn MD&A
+#   multimodal/notes_cache_v2/{gvkey}_{fyear}.txt báo cáo tài chính, thuyết minh, báo cáo kiểm toán (step7e)
 #   multimodal/outputs/fetch_index_v2.csv         log từng dòng, hỗ trợ resume
-#   (text_cache/ và fetch_index.csv là dữ liệu cũ bị lỗi, file này không đụng tới)
+#   --holdout: mẫu holdout_sample.csv (2002 và 2009–2014), log ở fetch_index_holdout.csv, cho step7e --holdout
 #
 # status trong fetch_index_v2.csv:
 #   ok                trích được MD&A
@@ -35,6 +36,7 @@
 #   $env:SEC_USER_AGENT = "Ho Ten email@that.com"     # SEC bắt buộc tên + email thật
 #   python multimodal\step5_fetch_10k_text.py --limit 50    # chạy thử
 #   python multimodal\step5_fetch_10k_text.py               # toàn bộ mẫu
+#   python multimodal\step5_fetch_10k_text.py --holdout     # mẫu holdout
 # =============================================================================
 from __future__ import annotations   # để 'str | None' chạy được trên Python 3.9
 
@@ -76,6 +78,7 @@ MM_DIR         = Path(__file__).resolve().parent
 OUT_DIR        = MM_DIR / "outputs"
 RAW_DIR        = MM_DIR / "raw_cache"
 CACHE_DIR      = MM_DIR / "text_cache_v2"
+NOTES_DIR      = MM_DIR / "notes_cache_v2"
 SAMPLE_PATH    = OUT_DIR / "matched_sample.csv"
 CROSSWALK_PATH = OUT_DIR / "gvkey_cik_crosswalk.csv"
 INDEX_PATH     = OUT_DIR / "fetch_index_v2.csv"
@@ -428,6 +431,10 @@ _AUDIT_HEAD = re.compile(
 _BY_REFERENCE = re.compile(
     r"(?:annual\s+report|share\s*holders|stock\s*holders|pages?\s+\d|exhibit\s*\(?13)[^.]{0,250}"
     r"incorporated\s+(?:herein\s+|in\s+this\s+\w+\s+)?by\s+(?:this\s+)?reference", re.I)
+# Tên các mục chứa báo cáo tài chính, thuyết minh, báo cáo kiểm toán (Item 8, Item 14/15)
+_NOTES_TITLE = re.compile(
+    r"(?:index\s+to\s+)?(?:(?:the|audited|combined|consolidated)\s+){0,3}financial\s+statements"
+    r"|supplementa|exhibits?", re.I)
 
 
 def html_to_lines(doc: str) -> str:
@@ -478,6 +485,12 @@ def _longest_section(text: str, marks: list[tuple[int, bool]]) -> str:
     return best
 
 
+def split_documents(raw: str) -> list[tuple[str, str]]:
+    """[(loại tài liệu viết hoa, văn bản đã bóc thẻ), ...] của một hồ sơ."""
+    return [(re.match(r"\s*<TYPE>\s*(\S+)", d).group(1).upper(), html_to_lines(d))
+            for d in raw.split("<DOCUMENT>")[1:]]
+
+
 def extract_mda(raw: str) -> tuple[str, str]:
     """Trả về (đoạn MD&A, cách trích); ("", "") nếu không tìm thấy.
 
@@ -488,8 +501,7 @@ def extract_mda(raw: str) -> tuple[str, str]:
              là bản cáo bạch chứa MD&A của kỳ khác (Ziff-Davis 1999)
     review mang tên khác ('Financial Review', 'Results of Operations', 'Plan of Operation')
     """
-    docs = [(re.match(r"\s*<TYPE>\s*(\S+)", d).group(1).upper(), html_to_lines(d))
-            for d in raw.split("<DOCUMENT>")[1:]]
+    docs = split_documents(raw)
     main = [t for kind, t in docs if not kind.startswith("EX")]
     ex13 = [t for kind, t in docs if kind.startswith("EX-13")]
     other = [t for kind, t in docs if kind.startswith("EX") and not kind.startswith("EX-13")]
@@ -525,15 +537,33 @@ def extract_mda(raw: str) -> tuple[str, str]:
     return short[0] if short else ("", "")
 
 
+def extract_notes(raw: str) -> str:
+    """Báo cáo tài chính, thuyết minh và báo cáo kiểm toán: các mục mang tên 'Financial Statements…',
+    'Exhibits…' trong 10-K và toàn bộ EX-13. Chỉ dùng để đếm từ (step7e) nên không cần cắt thật khít."""
+    parts = []
+    for kind, text in split_documents(raw):
+        if kind.startswith("EX-13"):
+            parts.append(text)
+        elif not kind.startswith("EX"):
+            heads = _headings(_ITEM_HEAD, text)
+            ends = [m.start() for m in heads[1:]] + [len(text)]
+            parts += [text[m.start():end] for m, end in zip(heads, ends) if _NOTES_TITLE.match(text, m.end())]
+    return "\n".join(parts)
+
+
 def extract_row(rec: dict) -> dict:
-    """Trích MD&A cho một dòng đã tải, ghi ra text_cache_v2 và trả về rec đã cập nhật."""
+    """Trích MD&A và thuyết minh cho một dòng đã tải, ghi ra cache và trả về rec đã cập nhật."""
     with gzip.open(raw_path(rec["accession"]), "rt", encoding="utf-8") as f:
-        mda, mode = extract_mda(f.read())
+        raw = f.read()
+    mda, mode = extract_mda(raw)
     out = CACHE_DIR / f"{rec['gvkey']}_{rec['fyear']}.txt"
+    notes = NOTES_DIR / out.name
     if mda:
         out.write_text(mda, encoding="utf-8")
+        notes.write_text(extract_notes(raw), encoding="utf-8")
     else:
         out.unlink(missing_ok=True)
+        notes.unlink(missing_ok=True)
     return {**rec, "status": "ok" if mda else "no_mda", "extract_mode": mode, "n_chars": len(mda),
             "text_file": out.name if mda else "", "md5": hashlib.md5(mda.encode("utf-8")).hexdigest()}
 
@@ -584,10 +614,14 @@ def download(todo: pd.DataFrame, links: dict, index: dict) -> None:
 
 
 def main() -> None:
+    global SAMPLE_PATH, INDEX_PATH
     ap = argparse.ArgumentParser(description="Tải MD&A từ 10-K trên SEC EDGAR")
     ap.add_argument("--limit", type=int, help="chạy thử N dòng, giữ tỷ lệ nhãn × năm của cả tập")
+    ap.add_argument("--holdout", action="store_true", help="mẫu holdout 2002 và 2009–2014 thay cho mẫu chính")
     args = ap.parse_args()
-    for d in (OUT_DIR, RAW_DIR, CACHE_DIR):
+    if args.holdout:
+        SAMPLE_PATH, INDEX_PATH = OUT_DIR / "holdout_sample.csv", OUT_DIR / "fetch_index_holdout.csv"
+    for d in (OUT_DIR, RAW_DIR, CACHE_DIR, NOTES_DIR):
         d.mkdir(parents=True, exist_ok=True)
 
     print("=" * 65)

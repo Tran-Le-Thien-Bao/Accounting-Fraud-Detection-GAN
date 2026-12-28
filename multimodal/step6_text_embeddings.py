@@ -44,16 +44,24 @@ DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 # ---------------------------------------------------------------------------
 # 1. LOAD MODEL
 # ---------------------------------------------------------------------------
-def load_finbert():
-    from transformers import AutoModel, AutoTokenizer, BertModel, BertTokenizer
+def load_tokenizer():
+    """Bộ tách từ của FinBERT. transformers 5 không tự nhận ra loại của mô hình này, khi đó gọi thẳng BertTokenizer."""
+    from transformers import AutoTokenizer, BertTokenizer
 
-    print(f"  Đang load {MODEL_NAME} lên {DEVICE} ...")
     try:
         tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+        if len(tokenizer) >= 1000:
+            return tokenizer
     except ValueError:
-        tokenizer = BertTokenizer.from_pretrained(MODEL_NAME)
-    if len(tokenizer) < 1000:
-        tokenizer = BertTokenizer.from_pretrained(MODEL_NAME)
+        pass
+    return BertTokenizer.from_pretrained(MODEL_NAME)
+
+
+def load_finbert():
+    from transformers import AutoModel, BertModel
+
+    print(f"  Đang load {MODEL_NAME} lên {DEVICE} ...")
+    tokenizer = load_tokenizer()
     try:
         model = AutoModel.from_pretrained(MODEL_NAME).to(DEVICE)
     except ValueError:
@@ -236,8 +244,7 @@ def main():
     print()
     print("=" * 65)
     print(f"  Tỷ lệ có text embedding thật: {coverage:.1f}%")
-    print("  (Phần còn lại là zero-vector + cờ text_available=0 — Step 7 sẽ")
-    print("   mask nhánh text và zero-reset PCA cho các dòng thiếu văn bản)")
+    print("  (Phần còn lại là zero-vector + cờ text_available=0; step7b–7e bỏ các dòng này)")
     print("=" * 65)
     print("  Saved: multimodal/outputs/v2/text_embeddings.npy")
     print("  Saved: multimodal/outputs/v2/text_embed_index.csv")

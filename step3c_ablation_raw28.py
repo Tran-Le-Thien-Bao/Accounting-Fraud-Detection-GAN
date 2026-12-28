@@ -12,7 +12,7 @@
 #   (3) Thực nghiệm: 28 biến thô cho AUC/AP cao hơn 42 biến ở mọi cấu hình.
 #
 # Lưới: Baseline / SMOTE-30 / SMOTE-50 / GAN-10 / GAN-30 / GAN-50 × XGBoost, LightGBM
-#       + RUSBoost (thật) trên Baseline; 5 seed; CI95 bootstrap ghép cặp.
+#       + RUSBoost (thật) trên Baseline; 5 seed; CI95 bootstrap ghép cặp, rút theo công ty.
 # Output: outputs/robustness/raw28_runs.csv, raw28_summary.csv, raw28_deltas.csv,
 #         raw28_proba_<config>_<model>_s<seed>.npy
 # =============================================================================
@@ -60,6 +60,7 @@ def run():
 def report():
     runs = pd.read_csv(OUT / "raw28_runs.csv")
     y_test = np.load(s3b.OUTPUT_DIR / "y_test.npy").astype(int)
+    firms = s3b.test_firms()
     summ = runs.groupby(["Model", "Config"])[["AUC", "AP", "P@1%"]].agg(["mean", "std"]).round(4)
     summ.columns = [f"{a}_{b}" for a, b in summ.columns]
     summ = summ.reset_index()
@@ -76,7 +77,7 @@ def report():
         a = runs[(runs.Model == m1) & (runs.Config == c1)].set_index("Seed")
         b = runs[(runs.Model == m2) & (runs.Config == c2)].set_index("Seed")
         da, dp = a.AUC - b.AUC, a.AP - b.AP
-        ci_auc, ci_ap = s3b.paired_boot(y_test, avg(c1, m1), avg(c2, m2))
+        ci_auc, ci_ap = s3b.paired_boot(y_test, avg(c1, m1), avg(c2, m2), firms)
         drows.append({"Mới": f"{m1} {c1}", "Tham chiếu": f"{m2} {c2}",
                       "ΔAUC_mean": round(da.mean(), 4), "seed_ΔAUC>0": f"{(da > 0).sum()}/5",
                       "ΔAUC_CI_lo": round(ci_auc[0], 4), "ΔAUC_CI_hi": round(ci_auc[1], 4),

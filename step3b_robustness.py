@@ -9,7 +9,8 @@
 #      random undersampling nên ghép với GAN/SMOTE là thừa và rất chậm.
 #   2. So sánh với SMOTE (baseline oversampling cổ điển) ở cùng tỷ lệ fraud với GAN.
 #   3. Độ nhạy theo tỷ lệ fraud của GAN: 10% / 30% / 50%.
-#   4. 5 seed cho mọi cấu hình + khoảng tin cậy 95% bootstrap ghép cặp trên test.
+#   4. 5 seed cho mọi cấu hình + khoảng tin cậy 95% bootstrap ghép cặp trên test,
+#      rút theo CÔNG TY (xem firm_resampler).
 #   5. Thêm chỉ số Precision@top1% (trong 1% công ty bị xếp nghi ngờ nhất, bao
 #      nhiêu % là gian lận thật) — gần với cách kiểm toán viên dùng mô hình.
 #
@@ -245,14 +246,32 @@ def _fast_ap(y: np.ndarray, p: np.ndarray) -> float:
     return float(prec[ys == 1].sum() / max(ys.sum(), 1))
 
 
-def paired_boot(y, p_new, p_ref, seed=42, n_boot=N_BOOT):
-    """CI95 cho ΔAUC, ΔAP bằng bootstrap ghép cặp. Dùng hàm numpy nhanh thay sklearn
-    (35k dòng × 2000 lần với sklearn quá chậm); điểm ước lượng chính vẫn dùng sklearn."""
+def test_firms() -> np.ndarray:
+    """gvkey của từng dòng test, đúng thứ tự X_test.npy / y_test.npy."""
+    d = pd.read_csv(OUTPUT_DIR.parent / "data_FraudDetection_JAR2020.csv", usecols=["gvkey", "fyear"])
+    return d.loc[d["fyear"].between(2003, 2008), "gvkey"].values
+
+
+def firm_resampler(firms: np.ndarray, seed: int):
+    """Hàm rút mẫu bootstrap theo CÔNG TY: mỗi lần gọi trả về số lần từng dòng được rút.
+
+    Các năm của một công ty (thường là cùng một vụ gian lận) không độc lập với nhau, nên phải vào
+    hoặc ra khỏi mẫu cùng lúc. Rút từng dòng riêng lẻ cho khoảng tin cậy hẹp hơn thực tế.
+    """
     rng = np.random.default_rng(seed)
-    n = len(y)
+    firm = np.unique(firms, return_inverse=True)[1]
+    n_firm = firm.max() + 1
+    return lambda: np.bincount(rng.integers(0, n_firm, n_firm), minlength=n_firm)[firm]
+
+
+def paired_boot(y, p_new, p_ref, firms, seed=42, n_boot=N_BOOT):
+    """CI95 cho ΔAUC, ΔAP bằng bootstrap ghép cặp, rút theo công ty. Dùng hàm numpy nhanh thay sklearn
+    (35k dòng × 2000 lần với sklearn quá chậm); điểm ước lượng chính vẫn dùng sklearn."""
+    draw = firm_resampler(firms, seed)
+    rows = np.arange(len(y))
     d_auc, d_ap = [], []
     for _ in range(n_boot):
-        i = rng.integers(0, n, n)
+        i = np.repeat(rows, draw())
         yi = y[i]
         if yi.sum() == 0:
             continue
@@ -265,6 +284,7 @@ def paired_boot(y, p_new, p_ref, seed=42, n_boot=N_BOOT):
 def report():
     runs = pd.read_csv(RUNS_CSV)
     y_test = np.load(OUTPUT_DIR / "y_test.npy").astype(int)
+    firms = test_firms()
 
     summ = (runs.groupby(["Model", "Config"])[["AUC", "AP", "P@1%"]]
                 .agg(["mean", "std", "count"]).round(4))
@@ -300,7 +320,7 @@ def report():
             # CI bootstrap trên xác suất trung bình qua seed (ensemble)
             pn = np.mean([np.load(proba_path(new, model, s)) for s in seeds], axis=0)
             pr = np.mean([np.load(proba_path(ref, model, s)) for s in seeds], axis=0)
-            ci_auc, ci_ap = paired_boot(y_test, pn, pr)
+            ci_auc, ci_ap = paired_boot(y_test, pn, pr, firms)
             rows.append({
                 "Model": model, "So sánh": f"{new} vs {ref}", "n_seed": len(seeds),
                 "ΔAUC_mean": round(d_auc.mean(), 4), "ΔAUC_std": round(d_auc.std(ddof=0), 4),
